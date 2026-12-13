@@ -1,5 +1,7 @@
 name = "jainco-work-tracker"
 main = "src/worker.js"
+workers_dev = true
+preview_urls = false
 compatibility_date = "2026-11-01"
 
 [assets]
@@ -9,14 +11,16 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "jainco-work-tracker"
-database_id = "PASTE_DATABASE_ID_HERE"
+database_id = "8bfebac0-219f-4916-ad71-81f4ae8a7c99"
 
 [vars]
 # Gemini model. Change here if Google deprecates it.
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-# Daily AI summary at 8:30 PM IST (15:00 UTC)
-[triggers]
-crons = ["0 15 * * *"]
+# No cron: the daily AI summary is built when the owner opens the Dashboard
+# (after 8:30 PM IST, or any past day). Free plan allows only 5 crons per account.
+# If you upgrade later and want it fully automatic, add:
+# [triggers]
+# crons = ["0 15 * * *"]   # 8:30 PM IST
 
 # Secret (do not put here): npx wrangler secret put GEMINI_API_KEY

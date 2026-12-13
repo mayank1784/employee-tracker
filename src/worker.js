@@ -566,7 +566,13 @@ Note:
   if (path === '/api/summaries' && method === 'GET') {
     const date = url.searchParams.get('date') || istDate();
     const r = await DB.prepare("SELECT * FROM summaries WHERE kind = 'daily' AND period = ?").bind(date).first();
-    return json(r || null);
+    if (r || !isOwner || !isDate(date)) return json(r || null);
+    // No cron needed: build the summary the first time the owner looks at a finished day
+    // (any past day, or today after 8:30 PM IST). One Gemini call per day, only if someone looks.
+    const istNow = new Date(Date.now() + IST_OFFSET_MS);
+    const dayOver = date < istDate() || (date === istDate() && istNow.getUTCHours() * 60 + istNow.getUTCMinutes() >= 20 * 60 + 30);
+    if (!dayOver || !env.GEMINI_API_KEY) return json(null);
+    try { return json(await makeDailySummary(env, date)); } catch (e) { console.error('auto summary failed', e); return json(null); }
   }
   if (path === '/api/ai/summary' && method === 'POST') {
     if (!isOwner) bad('Sirf owner', 403);

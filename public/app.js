@@ -606,7 +606,7 @@ async function viewDash() {
     <div class="grid g2">
       <div class="grid" style="align-content:start">
         ${single ? `<div class="card"><h2>AI summary <button class="btn small" id="gensum">${summary ? 'Dobara banao' : 'Banao'}</button></h2>
-          ${summary ? `<div class="summary">${esc(summary.content)}</div>` : '<div class="muted">Roz 8:30 PM pe apne aap banta hai. Abhi chahiye to "Banao" dabao.</div>'}</div>` : ''}
+          ${summary ? `<div class="summary">${esc(summary.content)}</div>` : '<div class="muted">8:30 PM ke baad Dashboard kholte hi apne aap banega. Abhi chahiye to "Banao" dabao.</div>'}</div>` : ''}
         <div class="card"><h2>Time kahan gaya</h2><div class="bars">${S.cfg.categories.filter((c) => d.byCategory[c]).sort((a, b) => d.byCategory[b] - d.byCategory[a]).map((c) =>
           `<div class="bar"><span>${esc(c)}</span><div class="track"><div class="fill" style="width:${(d.byCategory[c] / catMax) * 100}%"></div></div><span class="n">${fmtMin(d.byCategory[c])}</span></div>`).join('') || '<div class="empty">Data nahi</div>'}</div></div>
         <div class="card"><h2>Platform × Account</h2><table class="heat"><tr><th></th>${S.cfg.accounts.map((a) => `<th>${esc(a)}</th>`).join('')}</tr>
@@ -673,7 +673,7 @@ function viewGuide() {
     <ol class="steps">
       <li><b>Task dena:</b> Dashboard pe <b>🎤 Bolke task do</b>. Jaise "is hafte Amazon JE ke 5 ASIN ka A+ banana hai". Ya Tasks → + Naya task (1 din / 3 din / 1 hafta).</li>
       <li><b>Din mein 1–2 baar:</b> Dashboard ka <b>Dhyan do</b> box dekho: late, atke hue, 2 din se update nahi, 3 din se koi account chhoota hua.</li>
-      <li><b>Raat 8:30:</b> AI summary apne aap banta hai (Dashboard → Aaj). 5 line mein poora din.</li>
+      <li><b>Raat 8:30 ke baad:</b> Dashboard kholo, AI summary apne aap ban jayega. 5 line mein poora din.</li>
       <li><b>Hafte mein 1 baar:</b> range <i>Ye hafta</i> → Time kahan gaya + Platform × Account. Kaunsa account neglect ho raha hai, wahi baat karo.</li>
     </ol></div>`;
   view().innerHTML = `<div class="pagehead"><div><h1>Kaise use karein</h1><p>5 minute mein samjho. Employee ke saath ek baar saath baith ke padh lo.</p></div></div>

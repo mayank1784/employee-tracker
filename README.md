@@ -65,7 +65,7 @@ npm run dev      # http://localhost:8787
 **Owner (Mayank)**
 - **Dashboard:** total time, kitni entries pe proof hai, kitne tasks done hue, abhi kya kaam chal raha hai, category ke hisaab se time, Platform × Account heatmap.
 - **Dhyan do:** late tasks, atke hue tasks, 2 din se update nahi hue tasks, 3 din se jis account pe kaam nahi hua, aur bina proof wali entries.
-- **AI summary:** roz 8:30 PM IST pe apne aap banta hai. Kabhi bhi "Banao" dabake bhi bana sakte ho.
+- **AI summary:** 8:30 PM IST ke baad (ya kisi pichle din ka) Dashboard kholte hi apne aap banta hai. Kabhi bhi "Banao" dabake bhi bana sakte ho. Cron nahi chahiye.
 - **Logs:** CSV export. **Settings:** PIN reset, naya employee add karna, kisi user ko band karna.
 
 ## Phone pe (PWA)
@@ -76,4 +76,3 @@ npm run dev      # http://localhost:8787
 ## Notes
 - PIN galat daalne pe: 5 baar galat hone ke baad 15 minute ka lock lagta hai. Login session 30 din chalta hai.
 - Agar Google Gemini model ka naam badal de to `wrangler.toml` mein `GEMINI_MODEL` update karo.
-- Cron UTC mein chalta hai: `0 15 * * *` ka matlab 8:30 PM IST hai.
