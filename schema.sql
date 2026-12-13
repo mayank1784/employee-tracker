@@ -71,6 +71,10 @@ CREATE TABLE IF NOT EXISTS work_logs (
 );
 CREATE INDEX IF NOT EXISTS idx_logs_started ON work_logs(started_at);
 CREATE INDEX IF NOT EXISTS idx_logs_user ON work_logs(user_id);
+-- per-task time/count lookups (without this, the task list scans every log for every open task)
+CREATE INDEX IF NOT EXISTS idx_logs_task ON work_logs(task_id);
+-- running timers only (tiny partial index)
+CREATE INDEX IF NOT EXISTS idx_logs_running ON work_logs(user_id) WHERE ended_at IS NULL;
 
 -- AI summaries
 CREATE TABLE IF NOT EXISTS summaries (
