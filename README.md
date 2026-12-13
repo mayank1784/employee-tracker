@@ -26,6 +26,20 @@ Deploy ke baad jo URL milega (`https://jainco-work-tracker.<aapka-subdomain>.wor
 - Pehli baar kholne pe **Setup** screen aayegi. Yahan aapka naam aur PIN, aur employee ka naam aur PIN daalo.
 - Chrome mein ⋮ menu → "Install app" (ya "Add to desktop") se ise app ki tarah install kar sakte ho.
 
+## Demo data ke saath local chalao (check karne ke liye)
+
+```bash
+npm install
+npm run demo     # local DB reset + 1 hafte ka demo data + dev server
+```
+
+Browser mein http://localhost:8787 kholo.
+- **Mayank** (owner): PIN `1111` — dashboard, red flags, demo AI summary ("Kal" range me)
+- **Rahul** (employee): PIN `2222` — Aaj screen, chalta timer, tasks, din band karo
+
+Dobara fresh data chahiye to `npm run demo` phir se chalao. Ye sirf local DB ko chhoota hai, live DB ko nahi.
+AI note / "Banao" summary ke liye `.dev.vars` mein `GEMINI_API_KEY` chahiye (neeche dekho).
+
 ## Local test
 
 ```bash

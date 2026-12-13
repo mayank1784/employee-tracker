@@ -5,7 +5,9 @@
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
     "db:init": "wrangler d1 execute jainco-work-tracker --remote --file=schema.sql",
-    "db:init:local": "wrangler d1 execute jainco-work-tracker --local --file=schema.sql"
+    "db:init:local": "wrangler d1 execute jainco-work-tracker --local --file=schema.sql",
+    "seed:demo": "node scripts/seed-demo.mjs",
+    "demo": "node scripts/seed-demo.mjs && wrangler dev"
   },
   "devDependencies": {
     "wrangler": "^4"
