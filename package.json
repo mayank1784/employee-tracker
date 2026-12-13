@@ -1,0 +1,13 @@
+{
+  "name": "jainco-work-tracker",
+  "private": true,
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:init": "wrangler d1 execute jainco-work-tracker --remote --file=schema.sql",
+    "db:init:local": "wrangler d1 execute jainco-work-tracker --local --file=schema.sql"
+  },
+  "devDependencies": {
+    "wrangler": "^4"
+  }
+}
