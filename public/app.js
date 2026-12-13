@@ -138,19 +138,19 @@ async function renderLogin() {
 // ---------- shell ----------
 function renderShell() {
   const tabs = S.me.role === 'owner'
-    ? [['dash', 'Dashboard'], ['tasks', 'Tasks'], ['logs', 'Logs'], ['settings', 'Settings']]
-    : [['today', 'Aaj'], ['tasks', 'Tasks'], ['logs', 'Mera log']];
+    ? [['dash', 'Dashboard'], ['tasks', 'Tasks'], ['logs', 'Logs'], ['settings', 'Settings'], ['guide', 'Guide']]
+    : [['today', 'Aaj'], ['tasks', 'Tasks'], ['logs', 'Mera log'], ['guide', 'Guide']];
   $('#app').innerHTML = `<header class="topbar">
       <div class="brand">Jainco Work Tracker<small>Kaam ki visibility</small></div>
-      <nav class="tabs">${tabs.map(([k, v]) => `<button class="tab ${k === S.tab ? 'active' : ''}" data-tab="${k}">${v}</button>`).join('')}</nav>
+      <nav class="tabs">${tabs.map(([k, v]) => `<button class="tab ${k === S.tab ? 'active' : ''}" data-tab="${k}">${ICONS[k] || ''}<span>${v}</span></button>`).join('')}</nav>
       <div class="who">${esc(S.me.name)}
         ${S.me.role !== 'owner' ? '<button class="btn small ghost" id="mypin">PIN badlo</button>' : ''}
         <button class="btn small" id="logout">Logout</button></div>
     </header><main id="view"><div class="muted">Load ho raha hai…</div></main>`;
-  $('.tabs').onclick = (e) => { const b = e.target.closest('.tab'); if (b) { S.tab = b.dataset.tab; render(); } };
+  $('.tabs').onclick = (e) => { const b = e.target.closest('.tab'); if (b) { S.tab = b.dataset.tab; render(); window.scrollTo(0, 0); } };
   $('#logout').onclick = guard(async () => { await api('/logout', { body: {} }); S.me = null; render(); });
   const mp = $('#mypin'); if (mp) mp.onclick = () => changePin(S.me.id, 'Apna naya PIN');
-  const views = { today: viewToday, tasks: viewTasks, logs: viewLogs, dash: viewDash, settings: viewSettings };
+  const views = { today: viewToday, tasks: viewTasks, logs: viewLogs, dash: viewDash, settings: viewSettings, guide: viewGuide };
   guard(views[S.tab])();
 }
 const view = () => $('#view');
@@ -161,6 +161,138 @@ function changePin(userId, title) {
     <button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>Save</button></div>`, (m, close) => {
     $('[data-x]', m).onclick = close;
     $('[data-ok]', m).onclick = guard(async () => { await api('/users/' + userId, { method: 'PATCH', body: { pin: $('#np', m).value } }); close(); toast('PIN badal gaya'); });
+  });
+}
+
+// ---------- VOICE + AI ----------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const store = { get: (k, d) => { try { return localStorage.getItem(k) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
+
+// Renders mic + textbox + "Samjho" into `box`. After saving, calls onSaved().
+function voiceBox(box, { placeholder, onSaved }) {
+  const lang = store.get('jwt_lang', 'hi-IN');
+  box.innerHTML = `
+    <div class="voice">
+      ${SR ? `<button type="button" class="mic" aria-label="Bolna shuru karo"><svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg></button>` : ''}
+      <div class="vmain">
+        <textarea rows="3" class="vtext" placeholder="${esc(placeholder)}"></textarea>
+        <div class="vbar">
+          ${SR ? `<span class="vstatus muted">Mic dabao aur bolo</span>
+            <select class="vlang auto" title="Bolne ki bhasha"><option value="hi-IN" ${lang === 'hi-IN' ? 'selected' : ''}>Hindi/Hinglish</option><option value="en-IN" ${lang === 'en-IN' ? 'selected' : ''}>English</option></select>`
+          : '<span class="vstatus muted">Phone keyboard ka mic dabake bolo, ya type karo</span>'}
+          <button type="button" class="btn primary vgo">Samjho →</button>
+        </div>
+      </div>
+    </div>
+    <div class="vpreview"></div>`;
+  const ta = $('.vtext', box), status = $('.vstatus', box), mic = $('.mic', box), prev = $('.vpreview', box);
+  let rec = null;
+  const stop = () => { const r = rec; rec = null; if (r) try { r.stop(); } catch {} if (mic) mic.classList.remove('on'); if (status) status.textContent = 'Ruk gaya. Text check karo, phir "Samjho" dabao.'; };
+  if (mic) {
+    $('.vlang', box).onchange = (e) => store.set('jwt_lang', e.target.value);
+    mic.onclick = () => {
+      if (rec) return stop();
+      const r = new SR();
+      r.lang = $('.vlang', box).value; r.continuous = true; r.interimResults = true;
+      let base = ta.value.trim() ? ta.value.trim() + ' ' : '';
+      r.onresult = (e) => {
+        let fin = '', interim = '';
+        for (let i = 0; i < e.results.length; i++) (e.results[i].isFinal ? (fin += e.results[i][0].transcript + ' ') : (interim += e.results[i][0].transcript));
+        ta.value = base + fin + interim;
+      };
+      r.onerror = (e) => {
+        if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { toast('Mic ki permission do (browser ke address bar me 🔒 → Microphone)', true); stop(); }
+        else if (e.error === 'network') { toast('Voice ke liye internet chahiye', true); stop(); }
+      };
+      r.onend = () => { if (rec === r) { base = ta.value.trim() ? ta.value.trim() + ' ' : ''; try { r.start(); } catch { stop(); } } }; // Chrome stops on silence; keep going
+      try { r.start(); } catch (err) { toast('Mic shuru nahi hua: ' + err.message, true); return; }
+      rec = r; mic.classList.add('on'); status.textContent = 'Sun raha hoon… bolte raho, ruk ke mic dobara dabao';
+    };
+  }
+  $('.vgo', box).onclick = guard(async () => {
+    stop();
+    const text = ta.value.trim();
+    if (!text) throw new Error('Pehle bolo ya likho');
+    const btn = $('.vgo', box); btn.disabled = true; btn.textContent = 'Samajh raha hai…';
+    try {
+      const res = await api('/ai/understand', { body: { text } });
+      reviewItems(prev, res, async () => { ta.value = ''; prev.innerHTML = ''; onSaved && onSaved(); });
+    } finally { btn.disabled = false; btn.textContent = 'Samjho →'; }
+  });
+}
+
+// Shows what AI understood, grouped. Each item is a one-line summary; "Badlo" opens its fields.
+function reviewItems(box, res, onDone) {
+  const tasks = S.openTasks || [];
+  const tTitle = (id) => tasks.find((t) => t.id === id)?.title;
+  const taskSel = (sel) => `<select data-k="taskId"><option value="">— Kisi task se nahi —</option>${tasks.map((t) => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.title)}</option>`).join('')}</select>`;
+  res.logs.forEach((e) => { if (e.unsure) e._open = true; });
+  res.updates.forEach((e) => { if (e.status === 'blocked' && !e.note) e._open = true; });
+  const bdg = (v, cls = '') => (v ? `<span class="badge ${cls}">${esc(v)}</span>` : '');
+  const head = (e, text) => `<div class="rline"><div class="grow"><div class="rtext">${text}</div></div>
+      <button class="btn small ghost auto" data-edit>${e._open ? 'Theek hai' : 'Badlo'}</button><button class="x" data-del title="Hatao">✕</button></div>`;
+  const draw = () => {
+    const n = res.logs.length + res.newTasks.length + res.updates.length;
+    if (!n) { box.innerHTML = ''; return; }
+    box.innerHTML = `
+      ${res.unclear ? `<div class="warn">AI ka sawaal: ${esc(res.unclear)}</div>` : ''}
+      ${res.logs.length ? `<div class="rgroup"><div class="rhead"><span class="dot log"></span>Kaam kiya (${res.logs.length})</div>${res.logs.map((e, i) => `
+        <div class="ritem ${e.unsure ? 'unsure' : ''}" data-g="logs" data-i="${i}">
+          ${head(e, `<b>${esc(e.description)}</b><div class="rmeta">${bdg(e.platform)}${bdg(e.account)}${bdg(e.category)}${e.proof ? bdg(e.proof, 'ok') : bdg('Proof nahi', 'medium')}${e.minutes ? bdg(fmtMin(e.minutes)) : ''}${e.taskId ? `<span class="muted">→ ${esc(tTitle(e.taskId) || '')}</span>` : ''}</div>`)}
+          ${e._open ? `<div class="redit"><input type="text" data-k="description" value="${esc(e.description)}">
+            <div class="rsel"><select data-k="platform">${options(S.cfg.platforms, e.platform)}</select><select data-k="account">${options(S.cfg.accounts, e.account)}</select><select data-k="category">${options(S.cfg.categories, e.category)}</select></div>
+            <div class="rsel"><input type="text" data-k="proof" placeholder="Proof (SKU/ASIN/campaign)" value="${esc(e.proof || '')}"><input type="number" data-k="minutes" placeholder="Min (optional)" min="1" max="720" value="${e.minutes || ''}" class="mins"></div>
+            <div class="rsel">${taskSel(e.taskId)}</div>
+            ${e.unsure ? '<div class="hint">AI sure nahi tha — platform/account check kar lo</div>' : ''}</div>` : ''}</div>`).join('')}</div>` : ''}
+      ${res.newTasks.length ? `<div class="rgroup"><div class="rhead"><span class="dot task"></span>Naye tasks (${res.newTasks.length})</div>${res.newTasks.map((e, i) => `
+        <div class="ritem" data-g="newTasks" data-i="${i}">
+          ${head(e, `<b>${esc(e.title)}</b><div class="rmeta">${bdg(PRIO_LABEL[e.priority], e.priority)}${bdg(e.platform)}${bdg(e.account)}<span class="muted">Deadline ${fmtDate(e.due_date)}${e.due_date !== e.start_date ? ` (${daysBetween(e.start_date, e.due_date) + 1} din)` : ''}</span></div>`)}
+          ${e._open ? `<div class="redit"><input type="text" data-k="title" value="${esc(e.title)}">
+            <div class="rsel"><label class="mini">Start<input type="date" data-k="start_date" value="${e.start_date}"></label><label class="mini">Deadline<input type="date" data-k="due_date" value="${e.due_date}"></label>
+              <select data-k="priority">${['high', 'medium', 'low'].map((p) => `<option value="${p}" ${p === e.priority ? 'selected' : ''}>${PRIO_LABEL[p]}</option>`).join('')}</select></div>
+            <div class="rsel"><select data-k="platform">${options(S.cfg.platforms, e.platform, '— Platform —')}</select><select data-k="account">${options(S.cfg.accounts, e.account, '— Account —')}</select><select data-k="category">${options(S.cfg.categories, e.category, '— Type —')}</select></div></div>` : ''}</div>`).join('')}</div>` : ''}
+      ${res.updates.length ? `<div class="rgroup"><div class="rhead"><span class="dot upd"></span>Task updates (${res.updates.length})</div>${res.updates.map((e, i) => `
+        <div class="ritem" data-g="updates" data-i="${i}">
+          ${head(e, `<b>${esc(e.title)}</b><div class="rmeta"><span class="muted">${STATUS_LABEL[e.from] || ''} →</span> <b class="st-${e.status}">${STATUS_LABEL[e.status]}</b>${e.note ? `<span class="muted">· ${esc(e.note)}</span>` : e.status === 'blocked' ? '<span class="badge high">Reason likho</span>' : ''}</div>`)}
+          ${e._open ? `<div class="redit"><div class="rsel"><select data-k="status">${statusOptions(e.status)}</select>
+            <input type="text" data-k="note" placeholder="${e.status === 'blocked' ? 'Kyun atka? (zaroori)' : 'Note: kya hua / kya baaki'}" value="${esc(e.note || '')}"></div></div>` : ''}</div>`).join('')}</div>` : ''}
+      <div class="row rsave"><button class="btn primary auto" data-save>✓ Sab save karo (${n})</button><button class="btn auto" data-cancel>Cancel</button></div>`;
+  };
+  draw();
+  box.oninput = box.onchange = (ev) => {
+    const it = ev.target.closest('[data-i]'), k = ev.target.dataset.k; if (!it || !k) return;
+    const obj = res[it.dataset.g][Number(it.dataset.i)];
+    let v = ev.target.value;
+    if (k === 'taskId' || k === 'minutes') v = v ? Number(v) : null;
+    if (['platform', 'account', 'category'].includes(k) && it.dataset.g === 'newTasks') v = v || null;
+    obj[k] = v;
+    if (ev.type === 'change' && ['platform', 'account', 'category', 'status', 'priority', 'taskId'].includes(k)) { if (k !== 'status') obj.unsure = false; draw(); }
+  };
+  box.onclick = guard(async (ev) => {
+    const it = ev.target.closest('[data-i]');
+    if (ev.target.closest('[data-del]')) { res[it.dataset.g].splice(Number(it.dataset.i), 1); draw(); return; }
+    if (ev.target.closest('[data-edit]')) { const o = res[it.dataset.g][Number(it.dataset.i)]; o._open = !o._open; if (!o._open) o.unsure = false; draw(); return; }
+    if (ev.target.closest('[data-cancel]')) { box.innerHTML = ''; return; }
+    const sv = ev.target.closest('[data-save]');
+    if (sv) {
+      const bad = res.updates.find((u) => u.status === 'blocked' && !(u.note || '').trim());
+      if (bad) { bad._open = true; draw(); throw new Error(`"${bad.title}" kyun atka hai, wo likho`); }
+      sv.disabled = true;
+      try {
+        const strip = (a) => a.map(({ _open, unsure, title: _t, from, ...rest }) => rest);
+        const r = await api('/apply', { body: { logs: strip(res.logs), newTasks: res.newTasks.map(({ _open, ...rest }) => rest), updates: strip(res.updates) } });
+        toast(`Save: ${[r.logs && r.logs + ' kaam', r.newTasks && r.newTasks + ' naye task', r.updates && r.updates + ' update'].filter(Boolean).join(', ')}`);
+        await onDone();
+      } finally { sv.disabled = false; }
+    }
+  });
+}
+
+function voiceModal(title, placeholder) {
+  modal(`<h2>${esc(title)}</h2><div id="vm"></div><div class="actions"><button class="btn" data-x>Band karo</button></div>`, async (m, close) => {
+    $('[data-x]', m).onclick = close;
+    if (!S.openTasks) { try { S.openTasks = await api('/tasks?status=open'); } catch {} }
+    voiceBox($('#vm', m), { placeholder, onSaved: () => { close(); render(); } });
   });
 }
 
@@ -176,34 +308,31 @@ async function viewToday() {
   q.platform ||= S.cfg.platforms[0]; q.account ||= S.cfg.accounts[0]; q.category ||= S.cfg.categories[0];
 
   view().innerHTML = `
-    <div class="pagehead"><div><h1>Aaj · ${fmtDate(t)}</h1><p>Aaj ka total: <b>${fmtMin(total)}</b> · ${logs.length} entries</p></div>
+    <div class="pagehead"><div><h1>Aaj · ${fmtDate(t)}</h1><p>${logs.length} kaam log hue${total ? ' · ' + fmtMin(total) : ''}</p></div>
       <button class="btn primary" id="closeday">Din band karo</button></div>
     ${timer ? `<div class="timer" style="margin-bottom:16px">
         <div class="clock" id="clock">0:00:00</div>
         <div class="what"><b>${esc(timer.description)}</b><div style="opacity:.85;font-size:13px">${esc(timer.platform)} · ${esc(timer.account)} · ${esc(timer.category)}${timer.task_title ? ' · ' + esc(timer.task_title) : ''}</div></div>
-        <input type="text" id="tproof" placeholder="Proof: SKU / ASIN / campaign" value="${esc(timer.proof || '')}" style="max-width:260px">
+        <input type="text" id="tproof" placeholder="Proof: SKU / ASIN / campaign" value="${esc(timer.proof || '')}">
         <button class="btn" id="tstop">Stop</button></div>` : ''}
+    <div class="card" style="margin-bottom:16px"><h2>Bolo kya kiya</h2><div id="voice"></div>
+      <details class="manual"><summary>Manual entry / Timer</summary><div id="logbox"></div></details></div>
     <div class="grid g2">
-      <div class="card">
-        <h2>Kaam log karo <span class="seg" id="mode"><button data-m="quick" class="${q.mode === 'quick' ? 'on' : ''}">Quick log</button><button data-m="ai" class="${q.mode === 'ai' ? 'on' : ''}">AI note</button></span></h2>
-        <div id="logbox"></div>
-      </div>
-      <div class="grid" style="align-content:start">
-        <div class="card"><h2>Mere tasks</h2>
-          ${taskMini('Late', late, true)}${taskMini('Aaj due', dueToday)}${taskMini('Chal rahe', running)}
-          ${!focus.length ? '<div class="empty">Koi open task nahi. Tasks tab se add karo.</div>' : ''}</div>
-        <div class="card"><h2>Aaj ki entries</h2><div class="list">${logs.length ? logs.map(logItem).join('') : '<div class="empty">Abhi tak kuch log nahi hua</div>'}</div></div>
-      </div>
+      <div class="card"><h2>Mere tasks <button class="btn small" id="addtask">+ Task</button></h2>
+        ${taskMini('Late', late, true)}${taskMini('Aaj due', dueToday)}${taskMini('Chal rahe', running)}
+        ${!focus.length ? '<div class="empty">Koi open task nahi</div>' : ''}</div>
+      <div class="card"><h2>Aaj ki entries</h2><div class="list">${logs.length ? logs.map(logItem).join('') : '<div class="empty">Abhi tak kuch log nahi hua</div>'}</div></div>
     </div>`;
 
+  voiceBox($('#voice'), { placeholder: 'Jaise: "MVNK Flipkart pe 3 bath mat listing live ki, FSN BMTH4K6. Meesho Jainco ke 2 campaign ka budget badhaya. Return claim wala abhi bhi atka hai, support ka reply nahi aaya. Kal tak Amazon A+ ka banner banana hai."', onSaved: render });
   if (timer) {
     const clock = $('#clock'), start = Date.parse(timer.started_at);
     const upd = () => { const s = Math.max(0, Math.floor((Date.now() - start) / 1000)); clock.textContent = `${Math.floor(s / 3600)}:${String(Math.floor(s / 60) % 60).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; };
     upd(); S.tick = setInterval(upd, 1000);
     $('#tstop').onclick = guard(async () => { const r = await api('/timer/stop', { body: { proof: $('#tproof').value } }); toast(`Save ho gaya: ${fmtMin(r.minutes)}`); render(); });
   }
-  $('#mode').onclick = (e) => { const b = e.target.closest('button'); if (!b) return; q.mode = b.dataset.m; $$('#mode button').forEach((x) => x.classList.toggle('on', x === b)); drawLogBox(); };
   $('#closeday').onclick = () => closeDay(focus);
+  $('#addtask').onclick = () => taskForm();
   bindLogActions(view());
   bindTaskMini(view());
   drawLogBox();
@@ -213,7 +342,7 @@ function taskMini(title, list, isLate) {
   if (!list.length) return '';
   return `<div class="group-title">${title} (${list.length})</div><div class="list">${list.map((t) => `
     <div class="item"><div class="top"><div class="title">${esc(t.title)}</div>
-      <select class="auto" data-tstatus="${t.id}" style="width:auto">${statusOptions(t.status)}</select></div>
+      <select class="auto st-${t.status}" data-tstatus="${t.id}" style="width:auto">${statusOptions(t.status)}</select></div>
       <div class="meta">${isLate ? `<span class="badge late">${daysBetween(t.due_date, today())} din late</span>` : ''}
       <span class="badge ${t.priority}">${PRIO_LABEL[t.priority]}</span>
       ${t.platform ? `<span class="badge">${esc(t.platform)}${t.account ? ' · ' + esc(t.account) : ''}</span>` : ''}
@@ -229,86 +358,37 @@ function bindTaskMini(root) {
 }
 
 function drawLogBox() {
-  const q = S.ql, box = $('#logbox');
+  const q = S.ql, box = $('#logbox'); if (!box) return;
   const taskOpts = (S.openTasks || []).map((t) => `<option value="${t.id}" ${String(t.id) === String(q.taskId) ? 'selected' : ''}>${esc(t.title)}</option>`).join('');
-  if (q.mode === 'quick') {
-    box.innerHTML = `
-      <label class="f">Platform</label>${chips('platform', S.cfg.platforms, q.platform)}
-      <label class="f">Account</label>${chips('account', S.cfg.accounts, q.account)}
-      <label class="f">Kaam ka type</label>${chips('category', S.cfg.categories, q.category)}
-      <label class="f">Task (optional)</label><select id="qtask"><option value="">— Kisi task se nahi —</option>${taskOpts}</select>
-      <label class="f">Kya kiya / kar rahe ho</label><input type="text" id="qdesc" placeholder="Jaise: 5 table cover listings ke bullets update kiye">
-      <label class="f">Proof</label><input type="text" id="qproof" placeholder="SKU / ASIN / FSN / campaign name / link">
-      <div class="spacer"></div>
-      <div class="row"><button class="btn primary auto" id="qstart">▶ Timer shuru</button>
-        <span class="auto muted">ya ho chuka kaam:</span>
-        <input type="number" id="qmin" min="1" max="720" placeholder="Minutes" style="max-width:110px">
-        <button class="btn auto" id="qsave">Save</button></div>`;
-    bindChips(box, (k, v) => { q[k] = v; });
-    $('#qtask').onchange = (e) => {
-      q.taskId = e.target.value;
-      const t = (S.openTasks || []).find((x) => String(x.id) === e.target.value);
-      if (t) { // pre-fill from task
-        if (t.platform) q.platform = t.platform; if (t.account) q.account = t.account; if (t.category) q.category = t.category;
-        const d = $('#qdesc').value, p = $('#qproof').value; drawLogBox(); $('#qdesc').value = d || t.title; $('#qproof').value = p;
-      }
-    };
-    const payload = () => ({ platform: q.platform, account: q.account, category: q.category, taskId: $('#qtask').value || null,
-      description: $('#qdesc').value, proof: $('#qproof').value });
-    $('#qstart').onclick = guard(async () => { await api('/timer/start', { body: payload() }); toast('Timer chalu'); render(); });
-    $('#qsave').onclick = guard(async () => { await api('/logs', { body: { ...payload(), minutes: $('#qmin').value } }); toast('Entry save ho gayi'); render(); });
-  } else {
-    box.innerHTML = `
-      <p class="muted" style="margin-top:0">Jaise bolte ho waise likho. AI alag-alag entries bana dega, aap check karke save karo.</p>
-      <textarea id="ainote" rows="5" placeholder="Jaise: MVNK Flipkart pe 3 table cover listings live ki, 40 min laga. Meesho Jainco pe 2 campaign ka budget badhaya 20 min. Amazon pe return claim dala order 408-123"></textarea>
-      <div class="spacer"></div><button class="btn primary" id="aigo">AI se samjho</button>
-      <div id="aiprev"></div>`;
-    $('#aigo').onclick = guard(async () => {
-      const btn = $('#aigo'); btn.disabled = true; btn.textContent = 'Samajh raha hai…';
-      try { const r = await api('/ai/parse', { body: { text: $('#ainote').value } }); S.aiPreview = r.entries; drawPreview(); }
-      finally { btn.disabled = false; btn.textContent = 'AI se samjho'; }
-    });
-    if (S.aiPreview) drawPreview();
-  }
-}
-
-function drawPreview() {
-  const box = $('#aiprev'); if (!box) return;
-  const taskOpts = (sel) => `<option value="">— Task nahi —</option>` + (S.openTasks || []).map((t) => `<option value="${t.id}" ${t.id === sel ? 'selected' : ''}>${esc(t.title)}</option>`).join('');
-  box.innerHTML = `<h3>Check karo (${S.aiPreview.length})</h3>` + S.aiPreview.map((e, i) => `
-    <div class="preview-row ${e.unsure ? 'unsure' : ''}" data-i="${i}">
-      ${e.unsure ? '<div class="muted" style="font-size:13px;margin-bottom:6px">AI sure nahi hai, platform/account check karo</div>' : ''}
-      <input type="text" data-k="description" value="${esc(e.description)}">
-      <div class="row" style="margin-top:6px">
-        <select data-k="platform">${options(S.cfg.platforms, e.platform)}</select>
-        <select data-k="account">${options(S.cfg.accounts, e.account)}</select>
-        <select data-k="category">${options(S.cfg.categories, e.category)}</select></div>
-      <div class="row" style="margin-top:6px">
-        <input type="text" data-k="proof" placeholder="Proof" value="${esc(e.proof || '')}">
-        <input type="number" data-k="minutes" placeholder="Minutes*" min="1" max="720" value="${e.minutes || ''}" style="max-width:110px">
-        <select data-k="taskId">${taskOpts(e.taskId)}</select>
-        <button class="btn small danger auto" data-del="${i}">Hatao</button></div></div>`).join('') +
-    `<div class="spacer"></div><div class="row"><button class="btn primary auto" id="aisave">Sab save karo</button><button class="btn auto" id="aicancel">Cancel</button></div>`;
-  box.oninput = box.onchange = (ev) => {
-    const row = ev.target.closest('[data-i]'), k = ev.target.dataset.k; if (!row || !k) return;
-    const e = S.aiPreview[row.dataset.i]; e[k] = k === 'taskId' ? (ev.target.value ? Number(ev.target.value) : null) : ev.target.value;
+  box.innerHTML = `
+    <label class="f">Platform</label>${chips('platform', S.cfg.platforms, q.platform)}
+    <label class="f">Account</label>${chips('account', S.cfg.accounts, q.account)}
+    <label class="f">Kaam ka type</label>${chips('category', S.cfg.categories, q.category)}
+    <label class="f">Task (optional)</label><select id="qtask"><option value="">— Kisi task se nahi —</option>${taskOpts}</select>
+    <label class="f">Kya kiya / kar rahe ho</label><input type="text" id="qdesc" placeholder="Jaise: 5 table cover listings ke bullets update kiye">
+    <label class="f">Proof</label><input type="text" id="qproof" placeholder="SKU / ASIN / FSN / campaign name / link">
+    <div class="spacer"></div>
+    <div class="row"><button class="btn primary auto" id="qstart">▶ Timer shuru</button>
+      <input type="number" id="qmin" min="1" max="720" placeholder="Min (optional)" style="max-width:140px">
+      <button class="btn auto" id="qsave">Save</button></div>`;
+  bindChips(box, (k, v) => { q[k] = v; });
+  $('#qtask').onchange = (e) => {
+    q.taskId = e.target.value;
+    const t = (S.openTasks || []).find((x) => String(x.id) === e.target.value);
+    if (t) {
+      if (t.platform) q.platform = t.platform; if (t.account) q.account = t.account; if (t.category) q.category = t.category;
+      const d = $('#qdesc').value, p = $('#qproof').value; drawLogBox(); $('#qdesc').value = d || t.title; $('#qproof').value = p;
+    }
   };
-  box.onclick = (ev) => {
-    const d = ev.target.closest('[data-del]');
-    if (d) { S.aiPreview.splice(Number(d.dataset.del), 1); S.aiPreview.length ? drawPreview() : (S.aiPreview = null, box.innerHTML = ''); }
-  };
-  $('#aicancel').onclick = () => { S.aiPreview = null; box.innerHTML = ''; };
-  $('#aisave').onclick = guard(async () => {
-    const missing = S.aiPreview.findIndex((e) => !(Number(e.minutes) >= 1));
-    if (missing >= 0) throw new Error(`Entry ${missing + 1} mein minutes daalo`);
-    await api('/logs', { body: { entries: S.aiPreview.map((e) => ({ ...e, source: 'ai' })) } });
-    toast(`${S.aiPreview.length} entries save ho gayi`); S.aiPreview = null; render();
-  });
+  const payload = () => ({ platform: q.platform, account: q.account, category: q.category, taskId: $('#qtask').value || null,
+    description: $('#qdesc').value, proof: $('#qproof').value });
+  $('#qstart').onclick = guard(async () => { await api('/timer/start', { body: payload() }); toast('Timer chalu'); render(); });
+  $('#qsave').onclick = guard(async () => { await api('/logs', { body: { ...payload(), minutes: $('#qmin').value || null } }); toast('Entry save ho gayi'); render(); });
 }
 
 function closeDay(tasks) {
   if (!tasks.length) { toast('Koi open task nahi. Din band!'); return; }
-  modal(`<h2>Din band karo</h2><p class="muted" style="margin-top:0">Har task ka aaj ka status batao. Atke hue task ka reason zaroori hai.</p>
+  modal(`<h2>Din band karo</h2><p class="muted" style="margin-top:0">Har task ka aaj ka status batao. Atke hue task ka reason zaroori hai. Tip: ye "Bolo" box mein bhi bol sakte ho — "bath mat wala 8 ho gaye, return claim atka hai".</p>
     <div class="list">${tasks.map((t) => `<div class="item" data-id="${t.id}">
       <div class="title">${esc(t.title)}</div>
       <div class="meta">Deadline ${fmtDate(t.due_date)}${t.due_date < today() ? ' <span class="badge late">Late</span>' : ''}</div>
@@ -333,7 +413,7 @@ function logItem(l) {
     ${l.task_title ? `<span>Task: ${esc(l.task_title)}</span>` : ''}
     ${l.proof ? `<span>Proof: ${linkify(l.proof)}</span>` : '<span class="badge medium">Proof nahi</span>'}
     ${l.source === 'ai' ? '<span class="badge emp">AI</span>' : ''}${S.me.role === 'owner' && l.user_name ? `<span>${esc(l.user_name)}</span>` : ''}</div></div>
-    <div class="right" style="white-space:nowrap"><b>${running ? '<span class="badge ok">Chal raha</span> ' : ''}${fmtMin(l.live_minutes)}</b>
+    <div class="right" style="white-space:nowrap"><b>${running ? '<span class="badge ok">Chal raha</span> ' : ''}${l.ended_at && l.minutes == null ? '<span class="muted" style="font-weight:500">—</span>' : fmtMin(l.live_minutes)}</b>
     ${running ? '' : `<div><button class="btn small ghost" data-edit-log='${esc(JSON.stringify(l))}'>Edit</button></div>`}</div></div></div>`;
 }
 function linkify(p) {
@@ -349,13 +429,13 @@ function editLog(l) {
     <div><label class="f">Account</label><select id="ea">${options(S.cfg.accounts, l.account)}</select></div>
     <div><label class="f">Type</label><select id="ec">${options(S.cfg.categories, l.category)}</select></div></div>
     <div class="row"><div><label class="f">Proof</label><input type="text" id="epr" value="${esc(l.proof || '')}"></div>
-    <div class="auto"><label class="f">Minutes</label><input type="number" id="em" value="${l.minutes}" min="1" max="720" style="width:110px"></div></div>
+    <div class="auto"><label class="f">Minutes</label><input type="number" id="em" value="${l.minutes ?? ''}" min="1" max="720" placeholder="optional" style="width:110px"></div></div>
     <div class="actions"><button class="btn danger" data-del style="margin-right:auto">Delete</button><button class="btn" data-x>Cancel</button><button class="btn primary" data-ok>Save</button></div>`, (m, close) => {
     $('[data-x]', m).onclick = close;
     $('[data-del]', m).onclick = guard(async () => { if (!confirm('Ye entry delete karni hai?')) return; await api('/logs/' + l.id, { method: 'DELETE' }); close(); render(); });
     $('[data-ok]', m).onclick = guard(async () => {
       await api('/logs/' + l.id, { method: 'PATCH', body: { description: $('#ed', m).value, platform: $('#ep', m).value, account: $('#ea', m).value,
-        category: $('#ec', m).value, proof: $('#epr', m).value, minutes: $('#em', m).value } });
+        category: $('#ec', m).value, proof: $('#epr', m).value, minutes: $('#em', m).value || null } });
       close(); toast('Update ho gaya'); render();
     });
   });
@@ -365,6 +445,7 @@ function editLog(l) {
 async function viewTasks() {
   const f = S.taskFilter;
   const tasks = await api('/tasks' + (f === 'open' ? '?status=open' : f === 'done' ? '?status=done' : ''));
+  if (f === 'open') S.openTasks = tasks;
   const t = today(), week = addDays(t, 6);
   const groups = f === 'done' ? [['Done', tasks]] : [
     ['Late', tasks.filter((x) => x.status !== 'done' && x.due_date < t)],
@@ -375,11 +456,12 @@ async function viewTasks() {
   ];
   view().innerHTML = `<div class="pagehead"><div><h1>Tasks</h1><p>Task 1 din, 3 din ya 1 hafte ka. ${S.me.role === 'owner' ? 'Employee ke add kiye task pe tag dikhega.' : 'Aap bhi khud task add kar sakte ho.'}</p></div>
     <div class="row auto" style="flex:0 0 auto"><span class="seg auto" id="tf">${[['open', 'Open'], ['done', 'Done'], ['all', 'Sab']].map(([k, v]) => `<button data-f="${k}" class="${k === f ? 'on' : ''}">${v}</button>`).join('')}</span>
-    <button class="btn primary auto" id="newtask">+ Naya task</button></div></div>
+    <button class="btn auto" id="voicetask">🎤 Bolo</button><button class="btn primary auto" id="newtask">+ Naya task</button></div></div>
     ${groups.map(([g, list]) => list.length ? `<div class="group-title">${g} (${list.length})</div><div class="list">${list.map(taskCard).join('')}</div>` : '').join('')}
     ${!tasks.length ? '<div class="card empty">Koi task nahi. "+ Naya task" se shuru karo.</div>' : ''}`;
   $('#tf').onclick = (e) => { const b = e.target.closest('button'); if (b) { S.taskFilter = b.dataset.f; render(); } };
   $('#newtask').onclick = () => taskForm();
+  $('#voicetask').onclick = () => voiceModal('Bolke task do / update karo', 'Jaise: "Kal tak Meesho MVNK pe 5 curtain listing live karni hai, high priority. Bath mat wala task done."');
   bindTaskMini(view());
   $$('[data-open-task]').forEach((el) => el.addEventListener('click', (e) => {
     if (e.target.closest('select,button,a')) return;
@@ -475,7 +557,7 @@ async function viewLogs() {
   logs.forEach((l) => { const d = istDayOf(l.started_at); (byDay[d] ||= []).push(l); });
   const total = logs.reduce((a, l) => a + (l.live_minutes || 0), 0);
   view().innerHTML = `<div class="pagehead"><div><h1>${S.me.role === 'owner' ? 'Logs' : 'Mera log'}</h1><p>${fmtDate(from)}${from !== to ? ' – ' + fmtDate(to) : ''} · ${fmtMin(total)} · ${logs.length} entries</p></div>
-    <div class="row" style="flex:0 0 auto"><span class="seg auto" id="lr">${RANGES.map(([k, v]) => `<button data-r="${k}" class="${k === S.logRange ? 'on' : ''}">${v}</button>`).join('')}</span>
+    <div class="row" style="flex:0 0 auto"><span class="seg auto scroll" id="lr">${RANGES.map(([k, v]) => `<button data-r="${k}" class="${k === S.logRange ? 'on' : ''}">${v}</button>`).join('')}</span>
     <button class="btn auto" id="csv">CSV</button></div></div>
     ${Object.keys(byDay).sort().reverse().map((d) => `<div class="group-title">${fmtDate(d)} · ${fmtMin(byDay[d].reduce((a, l) => a + l.live_minutes, 0))}</div>
       <div class="list">${byDay[d].map(logItem).join('')}</div>`).join('') || '<div class="card empty">Is period mein koi entry nahi</div>'}`;
@@ -510,7 +592,8 @@ async function viewDash() {
   if (d.flags.noProof) flags.push(`${d.flags.noProof} entries bina proof ke`);
 
   view().innerHTML = `<div class="pagehead"><div><h1>Dashboard</h1><p>${fmtDate(from)}${single ? '' : ' – ' + fmtDate(to)}</p></div>
-    <span class="seg" id="dr">${RANGES.map(([k, v]) => `<button data-r="${k}" class="${k === S.dashRange ? 'on' : ''}">${v}</button>`).join('')}</span></div>
+    <button class="btn primary" id="dvoice">🎤 Bolke task do</button>
+    <span class="seg scroll" id="dr">${RANGES.map(([k, v]) => `<button data-r="${k}" class="${k === S.dashRange ? 'on' : ''}">${v}</button>`).join('')}</span></div>
     <div class="kpis">
       <div class="kpi"><div class="v">${fmtMin(d.totalMinutes)}</div><div class="l">Total kaam log hua</div></div>
       <div class="kpi"><div class="v">${d.logCount}</div><div class="l">Entries</div></div>
@@ -540,6 +623,7 @@ async function viewDash() {
       </div>
     </div>`;
   $('#dr').onclick = (e) => { const b = e.target.closest('button'); if (b) { S.dashRange = b.dataset.r; render(); } };
+  $('#dvoice').onclick = () => voiceModal('Bolke task do', 'Jaise: "Rahul, is hafte Amazon JE ke 5 table cover ka A+ content banana hai. Kal tak Flipkart ke return claims ka follow-up karo, urgent."');
   const g = $('#gensum');
   if (g) g.onclick = guard(async () => { g.disabled = true; g.textContent = 'Ban raha hai…'; try { await api('/ai/summary', { body: { date: from } }); render(); } finally { g.disabled = false; } });
   bindLogActions(view());
@@ -562,6 +646,67 @@ async function viewSettings() {
   $$('[data-act]').forEach((b) => b.onclick = guard(async () => { await api('/users/' + b.dataset.act, { method: 'PATCH', body: { active: b.dataset.on === '1' } }); render(); }));
   $('#adduser').onclick = guard(async () => { await api('/users', { body: { name: $('#nu').value, pin: $('#npn').value } }); toast('Employee add ho gaya'); render(); });
 }
+
+// ---------- ICONS (bottom nav on phone) ----------
+const ic = (d) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICONS = {
+  today: ic('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  dash: ic('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+  tasks: ic('<path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 2-2M4 12l1 1 2-2M4 18l1 1 2-2"/>'),
+  logs: ic('<path d="M4 4h16v16H4z"/><path d="M8 9h8M8 13h8M8 17h5"/>'),
+  settings: ic('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>'),
+  guide: ic('<circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .9-1 1.7M12 17h.01"/>'),
+};
+
+// ---------- GUIDE ----------
+function viewGuide() {
+  const emp = `<div class="card"><h2>Employee ka din: 3 kaam</h2>
+    <ol class="steps">
+      <li><b>Subah:</b> <i>Aaj</i> tab kholo. <i>Mere tasks</i> mein Late aur Aaj due pehle dekho.</li>
+      <li><b>Din bhar:</b> jab bhi 1–2 kaam khatam ho, <b>🎤 mic</b> dabao aur bol do. Phir <i>Samjho</i> dabao. AI teen hisse banayega:
+        <ul><li><span class="dot log"></span> <b>Kaam kiya</b>: aapka log</li><li><span class="dot task"></span> <b>Naye tasks</b>: jo aage karna hai</li><li><span class="dot upd"></span> <b>Task updates</b>: kisi task ka status (done / atka / chal raha)</li></ul>
+        Ek baar check karo, galat ho to wahin theek karo, phir <i>Sab save karo</i>. Bas.</li>
+      <li><b>Shaam:</b> <i>Din band karo</i> dabao. Har task ka status chuno. Atka hai to reason likhna zaroori hai.</li>
+    </ol>
+    <p class="muted">Lamba kaam ho (jaise 2 ghante cataloging) to <i>Manual entry / Timer</i> kholo → Timer shuru → kaam ke baad Stop.</p></div>`;
+  const own = `<div class="card"><h2>Mayank (owner) ka din</h2>
+    <ol class="steps">
+      <li><b>Task dena:</b> Dashboard pe <b>🎤 Bolke task do</b>. Jaise "is hafte Amazon JE ke 5 ASIN ka A+ banana hai". Ya Tasks → + Naya task (1 din / 3 din / 1 hafta).</li>
+      <li><b>Din mein 1–2 baar:</b> Dashboard ka <b>Dhyan do</b> box dekho: late, atke hue, 2 din se update nahi, 3 din se koi account chhoota hua.</li>
+      <li><b>Raat 8:30:</b> AI summary apne aap banta hai (Dashboard → Aaj). 5 line mein poora din.</li>
+      <li><b>Hafte mein 1 baar:</b> range <i>Ye hafta</i> → Time kahan gaya + Platform × Account. Kaunsa account neglect ho raha hai, wahi baat karo.</li>
+    </ol></div>`;
+  view().innerHTML = `<div class="pagehead"><div><h1>Kaise use karein</h1><p>5 minute mein samjho. Employee ke saath ek baar saath baith ke padh lo.</p></div></div>
+    <div class="grid g2">${S.me.role === 'owner' ? own + emp : emp + own}</div>
+    <div class="grid g2" style="margin-top:16px">
+      <div class="card"><h2>Kaise bolein taaki AI sahi samjhe</h2>
+        <p>Har kaam mein ye 4 cheez bolo: <b>platform + account + kya kiya (number ke saath) + proof</b>. Time optional hai.</p>
+        <div class="say">"Flipkart MVNK pe 3 bath mat listing live ki, FSN BMTH4K6, aadha ghanta laga"</div>
+        <div class="say">"Meesho Jainco ke 2 campaign pause kiye, ROI 3 se kam tha, campaign 0398 aur 0401"</div>
+        <div class="say">"Return claim wala task atka hai, Flipkart support ka reply nahi aaya"</div>
+        <div class="say">"Bath mat wala task done"</div>
+        <div class="say">"Kal tak Amazon JE ke 5 table cover ka A+ banana hai, urgent"</div>
+        <p class="muted">Ek saath 3–4 kaam bol sakte ho. "MVNK", "JE / Jainco", "dono" — sab samajh aata hai.</p></div>
+      <div class="card"><h2>Rules (simple)</h2>
+        <ul class="plain">
+          <li><b>Proof</b> jahan ho sake daalo: SKU, ASIN, FSN, campaign ID, order ID, link. Dashboard pe dikhta hai kitne % kaam mein proof hai.</li>
+          <li><b>Atka hua</b> task ka reason hamesha likho, taaki pata ho kisse baat karni hai.</li>
+          <li>Employee khud task add kar sakta hai. Approval nahi chahiye, bas uspe <span class="badge emp">Employee ne add kiya</span> tag lagta hai.</li>
+          <li>Galti ho gayi? Entry pe <i>Edit</i> dabao. Task pe click karke edit / delete.</li>
+          <li>Koi screen tracking ya screenshot nahi. Jo log hota hai, wahi dikhta hai.</li>
+        </ul>
+        <h3>Status ka matlab</h3>
+        <div class="list"><div><b class="st-todo">Shuru nahi</b> — abhi haath nahi lagaya</div><div><b class="st-in_progress">Chal raha</b> — kaam ho raha hai</div>
+        <div><b class="st-blocked">Atka hua</b> — kisi aur pe ruka hai (reason ke saath)</div><div><b class="st-done">Done</b> — poora ho gaya</div></div></div>
+    </div>
+    <div class="card" style="margin-top:16px"><h2>Phone pe app install karo</h2>
+      <ul class="plain"><li><b>Android (Chrome):</b> app kholo → ⋮ menu → <i>Install app</i> / <i>Add to Home screen</i>.</li>
+      <li><b>iPhone (Safari):</b> Share button → <i>Add to Home Screen</i>.</li>
+      <li>Pehli baar mic dabane pe <b>Allow</b> karna. Voice ke liye internet chahiye. Agar mic button na dikhe to keyboard ka 🎤 use karo, wo bhi chalega.</li></ul></div>`;
+}
+
+// PWA: service worker (offline shell + installable)
+if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
 
 // users list for owner task assignment
 async function loadUsers() { if (S.me?.role === 'owner' && !S.users) { try { S.users = await api('/users'); } catch {} } }

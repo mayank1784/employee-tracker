@@ -115,6 +115,57 @@ function minutesOf(log, now = Date.now()) {
   return Math.max(0, Math.round((now - Date.parse(log.started_at)) / 60000));
 }
 
+// Statements to insert one work-log entry. Minutes are optional (kaam > ghante).
+function logInsert(DB, me, it) {
+  const raw = it.minutes;
+  const minutes = raw === null || raw === undefined || raw === '' ? null : Math.round(Number(raw));
+  if (minutes !== null && (!Number.isFinite(minutes) || minutes < 1 || minutes > 720)) bad('Minutes 1 se 720 ke beech');
+  const desc = str(it.description, 1000); if (!desc) bad('Kya kaam kiya, likho');
+  let ended = new Date();
+  if (isDate(it.date) && it.date !== istDate()) ended = new Date(Date.parse(it.date + 'T18:00:00Z') - IST_OFFSET_MS); // 6 PM IST that day
+  const started = new Date(ended.getTime() - (minutes || 0) * 60000);
+  const out = [DB.prepare(`INSERT INTO work_logs (user_id, task_id, platform, account, category, description, proof,
+      started_at, ended_at, minutes, source) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(
+    me.id, it.taskId ? Number(it.taskId) : null,
+    oneOf(it.platform, PLATFORMS, 'Platform'), oneOf(it.account, ACCOUNTS, 'Account'), oneOf(it.category, CATEGORIES, 'Category'),
+    desc, str(it.proof, 500), started.toISOString(), ended.toISOString(), minutes, it.source === 'ai' ? 'ai' : 'manual')];
+  if (it.taskId) out.push(DB.prepare(`UPDATE tasks SET status = 'in_progress', updated_at = ? WHERE id = ? AND status = 'todo'`).bind(nowISO(), Number(it.taskId)));
+  return out;
+}
+
+async function defaultAssignee(DB, me) {
+  if (me.role !== 'owner') return me.id;
+  const e = await DB.prepare("SELECT id FROM users WHERE role = 'employee' AND active = 1 ORDER BY id LIMIT 1").first();
+  return e ? e.id : me.id;
+}
+
+function taskInsert(DB, me, b, assigned) {
+  const title = str(b.title, 200); if (!title) bad('Task ka naam chahiye');
+  const start = isDate(b.start_date) ? b.start_date : istDate();
+  const due = isDate(b.due_date) ? b.due_date : start;
+  if (due < start) bad('Deadline start se pehle nahi ho sakti');
+  return DB.prepare(`INSERT INTO tasks (title, notes, platform, account, category, priority, start_date, due_date,
+      assigned_to, created_by, created_by_role) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(
+    title, str(b.notes, 2000),
+    oneOf(b.platform, PLATFORMS, 'Platform', false), oneOf(b.account, ACCOUNTS, 'Account', false),
+    oneOf(b.category, CATEGORIES, 'Category', false), oneOf(b.priority || 'medium', PRIORITIES, 'Priority'),
+    start, due, assigned, me.id, me.role);
+}
+
+// Statements to change a task's status and record it in its history.
+function statusUpdate(DB, me, it) {
+  const id = Number(it.taskId);
+  const s = oneOf(it.status, STATUSES, 'Status');
+  const note = str(it.note, 500);
+  if (s === 'blocked' && !note) bad('Atke hue task ka reason likho');
+  return [
+    DB.prepare(`UPDATE tasks SET status = ?, blocked_reason = ?, updated_at = ?,
+        completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END WHERE id = ?`)
+      .bind(s, s === 'blocked' ? note : null, nowISO(), s, nowISO(), id),
+    DB.prepare('INSERT INTO task_updates (task_id, user_id, status, note) VALUES (?,?,?,?)').bind(id, me.id, s, note),
+  ];
+}
+
 // ---------- routes ----------
 async function route(req, env, url) {
   const path = url.pathname.replace(/\/+$/, '');
@@ -254,24 +305,8 @@ async function route(req, env, url) {
 
   if (path === '/api/tasks' && method === 'POST') {
     const b = await body(req);
-    const title = str(b.title, 200); if (!title) bad('Task ka naam chahiye');
-    const start = isDate(b.start_date) ? b.start_date : istDate();
-    const due = isDate(b.due_date) ? b.due_date : start;
-    if (due < start) bad('Deadline start se pehle nahi ho sakti');
-    let assigned = b.assigned_to ? Number(b.assigned_to) : null;
-    if (!assigned) {
-      if (!isOwner) assigned = me.id;
-      else {
-        const e = await DB.prepare("SELECT id FROM users WHERE role = 'employee' AND active = 1 ORDER BY id LIMIT 1").first();
-        assigned = e ? e.id : me.id;
-      }
-    }
-    const r = await DB.prepare(`INSERT INTO tasks (title, notes, platform, account, category, priority, start_date, due_date,
-        assigned_to, created_by, created_by_role) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(
-      title, str(b.notes, 2000),
-      oneOf(b.platform, PLATFORMS, 'Platform', false), oneOf(b.account, ACCOUNTS, 'Account', false),
-      oneOf(b.category, CATEGORIES, 'Category', false), oneOf(b.priority || 'medium', PRIORITIES, 'Priority'),
-      start, due, assigned, me.id, me.role).run();
+    const assigned = b.assigned_to ? Number(b.assigned_to) : await defaultAssignee(DB, me);
+    const r = await taskInsert(DB, me, b, assigned).run();
     return json({ id: r.meta.last_row_id });
   }
 
@@ -330,17 +365,7 @@ async function route(req, env, url) {
   if (path === '/api/tasks/close-day' && method === 'POST') {
     const b = await body(req);
     const items = Array.isArray(b.updates) ? b.updates.slice(0, 100) : bad('updates chahiye');
-    const stmts = [];
-    for (const it of items) {
-      const id = Number(it.taskId);
-      const s = oneOf(it.status, STATUSES, 'Status');
-      const note = str(it.note, 500);
-      if (s === 'blocked' && !note) bad('Atke hue task ka reason likho');
-      stmts.push(DB.prepare(`UPDATE tasks SET status = ?, blocked_reason = ?, updated_at = ?,
-          completed_at = CASE WHEN ? = 'done' THEN COALESCE(completed_at, ?) ELSE NULL END WHERE id = ?`)
-        .bind(s, s === 'blocked' ? note : null, nowISO(), s, nowISO(), id));
-      stmts.push(DB.prepare('INSERT INTO task_updates (task_id, user_id, status, note) VALUES (?,?,?,?)').bind(id, me.id, s, note));
-    }
+    const stmts = items.flatMap((it) => statusUpdate(DB, me, it));
     if (stmts.length) await DB.batch(stmts);
     return json({ ok: true, count: items.length });
   }
@@ -373,22 +398,7 @@ async function route(req, env, url) {
   if (path === '/api/logs' && method === 'POST') {
     const b = await body(req);
     const list = Array.isArray(b.entries) ? b.entries.slice(0, 50) : [b];
-    const stmts = [];
-    for (const it of list) {
-      const minutes = Math.round(Number(it.minutes));
-      if (!Number.isFinite(minutes) || minutes < 1 || minutes > 720) bad('Minutes 1 se 720 ke beech');
-      const desc = str(it.description, 1000); if (!desc) bad('Kya kaam kiya, likho');
-      let ended = it.ended_at && !isNaN(Date.parse(it.ended_at)) ? new Date(it.ended_at) : new Date();
-      if (isDate(it.date) && it.date !== istDate()) ended = new Date(Date.parse(it.date + 'T18:00:00Z') - IST_OFFSET_MS); // 6 PM IST that day
-      const started = new Date(ended.getTime() - minutes * 60000);
-      stmts.push(DB.prepare(`INSERT INTO work_logs (user_id, task_id, platform, account, category, description, proof,
-          started_at, ended_at, minutes, source) VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(
-        me.id, it.taskId ? Number(it.taskId) : null,
-        oneOf(it.platform, PLATFORMS, 'Platform'), oneOf(it.account, ACCOUNTS, 'Account'), oneOf(it.category, CATEGORIES, 'Category'),
-        desc, str(it.proof, 500), started.toISOString(), ended.toISOString(), minutes, it.source === 'ai' ? 'ai' : 'manual'));
-      if (it.taskId) stmts.push(DB.prepare(`UPDATE tasks SET status = 'in_progress', updated_at = ? WHERE id = ? AND status = 'todo'`).bind(nowISO(), Number(it.taskId)));
-    }
-    await DB.batch(stmts);
+    await DB.batch(list.flatMap((it) => logInsert(DB, me, it)));
     return json({ ok: true, count: list.length });
   }
 
@@ -409,10 +419,10 @@ async function route(req, env, url) {
     if (b.category !== undefined) set('category', oneOf(b.category, CATEGORIES, 'Category'));
     if (b.taskId !== undefined) set('task_id', b.taskId ? Number(b.taskId) : null);
     if (b.minutes !== undefined && l.ended_at) {
-      const mm = Math.round(Number(b.minutes));
-      if (!(mm >= 1 && mm <= 720)) bad('Minutes 1 se 720 ke beech');
+      const mm = b.minutes === null || b.minutes === '' ? null : Math.round(Number(b.minutes));
+      if (mm !== null && !(mm >= 1 && mm <= 720)) bad('Minutes 1 se 720 ke beech');
       set('minutes', mm);
-      set('started_at', new Date(Date.parse(l.ended_at) - mm * 60000).toISOString());
+      set('started_at', new Date(Date.parse(l.ended_at) - (mm || 0) * 60000).toISOString());
     }
     if (!sets.length) return json({ ok: true });
     args.push(id);
@@ -455,47 +465,93 @@ async function route(req, env, url) {
     return json({ ok: true, minutes: mins });
   }
 
-  // ----- AI: Hinglish note -> entries -----
-  if (path === '/api/ai/parse' && method === 'POST') {
+  // ----- AI: one voice/text note -> logs + new tasks + task updates -----
+  if (path === '/api/ai/understand' && method === 'POST') {
     const b = await body(req);
-    const text = str(b.text, 4000); if (!text) bad('Note khali hai');
-    const tasks = await DB.prepare("SELECT id, title, platform, account FROM tasks WHERE status != 'done' ORDER BY due_date LIMIT 60").all();
-    const prompt = `You convert an Indian e-commerce manager's work note (Hinglish/Hindi/English) into structured work-log entries.
-Business: sells PVC home furnishings on Amazon, Flipkart, Meesho under two seller accounts.
+    const text = str(b.text, 6000); if (!text) bad('Kuch bolo ya likho');
+    const t = istDate();
+    const tasks = (await DB.prepare(`SELECT id, title, status, platform, account, start_date, due_date FROM tasks
+      WHERE status != 'done' ORDER BY due_date LIMIT 80`).all()).results;
+    const weekday = new Date(t + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'long', timeZone: 'UTC' });
+    const prompt = `You turn a spoken or typed note (Hinglish / Hindi in Devanagari / English) from an Indian e-commerce team into structured actions.
+Business: PVC home furnishings sold on Amazon, Flipkart, Meesho under two seller accounts.
+Speaker role: ${isOwner ? 'OWNER (Mayank) — usually assigns tasks or asks for status changes' : 'EMPLOYEE (e-commerce manager) — usually reports work done and task progress'}.
+Today is ${weekday}, ${t} (IST).
 
 Allowed values (use EXACTLY these strings):
 platform: ${JSON.stringify(PLATFORMS)}
-account: ${JSON.stringify(ACCOUNTS)}  (MVNK = "MVNK Group"; Jain / JE / Jainco = "Jain Enterprises"; both accounts = "Both")
-category: ${JSON.stringify(CATEGORIES)}  (campaign/budget/bid/ROI/PLA = Ads; listing/catalog/upload/title/bullets = Cataloging; price/MRP/discount = Pricing; return/RTO/order/claim/SAFE-T = Orders/Returns; tier/metrics/AHR/penalty/policy = Account Health; photos/images/A+ = Images)
+account: ${JSON.stringify(ACCOUNTS)}  (MVNK = "MVNK Group"; Jain / JE / Jainco = "Jain Enterprises"; dono / both = "Both")
+category: ${JSON.stringify(CATEGORIES)}  (campaign/budget/bid/ROI/PLA/ads = Ads; listing/catalog/upload/title/bullets/QC = Cataloging; price/MRP/discount = Pricing; return/RTO/order/claim/dispatch = Orders/Returns; tier/metrics/AHR/penalty/policy/cancellation = Account Health; photo/image/A+/banner = Images)
+status: "todo" | "in_progress" | "blocked" | "done"
+priority: "high" | "medium" | "low"
 
-Open tasks (match an entry to a task id only if clearly the same work):
-${JSON.stringify(tasks.results)}
+Open tasks (id, title, status, dates):
+${JSON.stringify(tasks)}
 
-Rules:
-- One entry per distinct piece of work. Split "and"/"aur"/commas into separate entries when they are different work.
-- description: short, clear, in the same language style as the note (Hinglish ok), keep counts like "3 listings".
-- proof: any SKU, ASIN, FSN, campaign name/ID, or link mentioned; else null.
-- minutes: integer if the note states or clearly implies time (e.g. "1 ghanta" = 60, "aadha ghanta" = 30); else null.
-- If platform or account is unclear, pick "Other" for platform and "Both" for account, and set "unsure": true.
-- taskId: matching open task id or null.
+Split the note into three kinds of items:
+1. "logs": work that was DONE or is being done ("kiya", "ho gaya", "daal diya", "check kiya"). One per distinct piece of work.
+   {platform, account, category, description, proof, minutes, taskId}
+   - description: short, Roman-script Hinglish, keep counts ("3 listings live ki").
+   - proof: SKU / ASIN / FSN / campaign name or ID / order ID / link if mentioned, else null.
+   - minutes: integer ONLY if time is said ("1 ghanta"=60, "aadha ghanta"=30, "20 min"=20), else null. Never guess.
+   - taskId: id of the open task this work belongs to, or null.
+   - If platform/account truly unclear: platform "Other", account "Both".
+2. "newTasks": work that still HAS TO BE DONE and is not already an open task ("karna hai", "task do", "kal tak", "is hafte").
+   {title, platform, account, category, priority, start_date, due_date, notes}
+   - Dates as YYYY-MM-DD. "aaj" = ${t}; "kal" = next day; "parso" = +2; "3 din me" = due ${t} + 2; "is hafte / 1 hafta" = due ${t} + 6; weekday names = the next such day.
+   - If no deadline is said, due_date = start_date = ${t}. priority "high" only if urgent words ("urgent", "jaldi", "zaroori"), else "medium".
+3. "updates": status change of an EXISTING open task ("bath mat wala task done", "return claim atka hai", "aadha ho gaya").
+   {taskId, status, note}
+   - "done/ho gaya/complete" = done; "atka/ruka/wait/reply nahi aaya" = blocked (note = reason); progress = in_progress (note = what is left).
+   - Only use ids from the open tasks list.
 
-Return JSON only: {"entries":[{"platform":"","account":"","category":"","description":"","proof":null,"minutes":null,"taskId":null,"unsure":false}]}
+A single sentence can produce both a log and an update (e.g. "bath mat ki baaki 3 listing live kar di, task done" -> one log + update done).
+If something cannot be understood, put a short Hinglish question in "unclear", else null.
+
+Return JSON only:
+{"logs":[...],"newTasks":[...],"updates":[...],"unclear":null}
 
 Note:
 """${text}"""`;
-    const out = parseJsonLoose(await gemini(env, prompt, true));
-    const entries = (out?.entries || (Array.isArray(out) ? out : [])).slice(0, 20).map((e) => ({
-      platform: PLATFORMS.includes(e.platform) ? e.platform : 'Other',
-      account: ACCOUNTS.includes(e.account) ? e.account : 'Both',
-      category: CATEGORIES.includes(e.category) ? e.category : 'Other',
-      description: str(e.description, 1000) || '',
-      proof: str(e.proof, 500),
-      minutes: Number.isFinite(Number(e.minutes)) && Number(e.minutes) > 0 ? Math.round(Number(e.minutes)) : null,
-      taskId: tasks.results.some((t) => t.id === Number(e.taskId)) ? Number(e.taskId) : null,
-      unsure: !!e.unsure || !PLATFORMS.includes(e.platform) || !ACCOUNTS.includes(e.account),
+    const out = parseJsonLoose(await gemini(env, prompt, true)) || {};
+    const byId = new Map(tasks.map((x) => [x.id, x]));
+    const pick = (v, list, dflt) => (list.includes(v) ? v : dflt);
+    const logs = (Array.isArray(out.logs) ? out.logs : []).slice(0, 20).map((e) => ({
+      platform: pick(e.platform, PLATFORMS, 'Other'), account: pick(e.account, ACCOUNTS, 'Both'), category: pick(e.category, CATEGORIES, 'Other'),
+      description: str(e.description, 1000) || '', proof: str(e.proof, 500),
+      minutes: Number(e.minutes) >= 1 ? Math.min(720, Math.round(Number(e.minutes))) : null,
+      taskId: byId.has(Number(e.taskId)) ? Number(e.taskId) : null,
+      unsure: !PLATFORMS.includes(e.platform) || !ACCOUNTS.includes(e.account) || e.platform === 'Other',
     })).filter((e) => e.description);
-    if (!entries.length) bad('AI is note se entry nahi bana paya. Thoda detail mein likho.');
-    return json({ entries });
+    const newTasks = (Array.isArray(out.newTasks) ? out.newTasks : []).slice(0, 10).map((e) => {
+      const start = isDate(e.start_date) && e.start_date >= t ? e.start_date : t;
+      const due = isDate(e.due_date) && e.due_date >= start ? e.due_date : start;
+      return { title: str(e.title, 200), platform: pick(e.platform, PLATFORMS, null), account: pick(e.account, ACCOUNTS, null),
+        category: pick(e.category, CATEGORIES, null), priority: pick(e.priority, PRIORITIES, 'medium'), start_date: start, due_date: due, notes: str(e.notes, 1000) };
+    }).filter((e) => e.title);
+    const updates = (Array.isArray(out.updates) ? out.updates : []).slice(0, 20)
+      .filter((u) => byId.has(Number(u.taskId)) && STATUSES.includes(u.status))
+      .map((u) => ({ taskId: Number(u.taskId), title: byId.get(Number(u.taskId)).title, from: byId.get(Number(u.taskId)).status, status: u.status, note: str(u.note, 500) }));
+    const unclear = str(out.unclear, 300);
+    if (!logs.length && !newTasks.length && !updates.length) bad(unclear || 'AI ko is note se kuch samajh nahi aaya. Thoda detail mein bolo.');
+    return json({ logs, newTasks, updates, unclear });
+  }
+
+  // apply reviewed AI items in one go (all or nothing)
+  if (path === '/api/apply' && method === 'POST') {
+    const b = await body(req);
+    const logs = Array.isArray(b.logs) ? b.logs.slice(0, 50) : [];
+    const newTasks = Array.isArray(b.newTasks) ? b.newTasks.slice(0, 20) : [];
+    const updates = Array.isArray(b.updates) ? b.updates.slice(0, 50) : [];
+    const assigned = await defaultAssignee(DB, me);
+    const stmts = [
+      ...newTasks.map((x) => taskInsert(DB, me, x, x.assigned_to ? Number(x.assigned_to) : assigned)),
+      ...updates.flatMap((u) => statusUpdate(DB, me, u)),
+      ...logs.flatMap((l) => logInsert(DB, me, { ...l, source: 'ai' })),
+    ];
+    if (!stmts.length) bad('Save karne ke liye kuch nahi');
+    await DB.batch(stmts);
+    return json({ ok: true, logs: logs.length, newTasks: newTasks.length, updates: updates.length });
   }
 
   // ----- dashboard -----

@@ -50,9 +50,14 @@ npm run dev      # http://localhost:8787
 
 ## Kya kya hai
 
+**Sabse zaroori: 🎤 Bolo**
+- Ek baar bolo (Hindi/Hinglish/English). AI teen hisse banata hai: **Kaam kiya** (log), **Naye tasks**, **Task updates** (done / atka / chal raha).
+- Har item ek line mein dikhta hai, "Badlo" se edit, phir **Sab save karo** (ek click, sab ek saath save).
+- Voice browser ka speech recognition use karta hai (Chrome/Edge/Android best). Mic na dikhe to phone keyboard ka mic use karo.
+- Time (minutes) optional hai.
+
 **Employee**
 - **Aaj:** quick log (platform, account aur type chuno, phir timer chalao ya minutes daalo), har entry pe proof field.
-- **AI note:** Hinglish mein likho, AI usse alag-alag entries bana deta hai. Save karne se pehle check aur edit kar sakte ho.
 - **Mere tasks:** late, aaj due aur chal rahe tasks. Status wahin se badal sakte ho.
 - **Din band karo:** har open task ka status aur note. Agar task atka hai to reason likhna zaroori hai.
 - **Tasks:** khud bhi task add kar sakta hai. Aise task pe "Employee ne add kiya" tag lagta hai, approval ki zaroorat nahi.
@@ -62,6 +67,11 @@ npm run dev      # http://localhost:8787
 - **Dhyan do:** late tasks, atke hue tasks, 2 din se update nahi hue tasks, 3 din se jis account pe kaam nahi hua, aur bina proof wali entries.
 - **AI summary:** roz 8:30 PM IST pe apne aap banta hai. Kabhi bhi "Banao" dabake bhi bana sakte ho.
 - **Logs:** CSV export. **Settings:** PIN reset, naya employee add karna, kisi user ko band karna.
+
+## Phone pe (PWA)
+- Android Chrome: ⋮ → Install app. iPhone Safari: Share → Add to Home Screen.
+- Mic ke liye HTTPS chahiye — workers.dev URL pe ye apne aap hai. (localhost pe bhi chalta hai.)
+- App ke andar **Guide** tab mein poora tareeka likha hai.
 
 ## Notes
 - PIN galat daalne pe: 5 baar galat hone ke baad 15 minute ka lock lagta hai. Login session 30 din chalta hai.

@@ -56,6 +56,7 @@ const logs = [
   [0, 10, 0, 50, 'Meesho', 'Jain Enterprises', 'Ads', '6 campaigns ka ROI nikala, 2 ka budget badhaya', 'CMP-JE-0412, CMP-JE-0422', 2, 'ai'],
   [0, 11, 0, 30, 'Flipkart', 'Both', 'Account Health', 'Cancellation rate dekha, dono account me 1% se kam', null, 7, 'manual'],
   [0, 12, 0, 70, 'Flipkart', 'MVNK Group', 'Cataloging', '3 aur bath mat listings live', 'FSN BMTH4K6..BMTH4K8', 1, 'manual'],
+  [0, 13, 30, null, 'Meesho', 'Jain Enterprises', 'Orders/Returns', '4 RTO orders ka claim dala', 'Order 1189..1192', null, 'ai'],
 ];
 
 // ---- task updates: [taskIndex, dayOffset, status, note, byUser]
@@ -86,10 +87,10 @@ VALUES (${q(title)}, ${q(notes)}, ${q(platform)}, ${q(account)}, ${q(category)},
 
 logs.forEach(([d, hh, mm, mins, platform, account, category, desc, proof, task, source]) => {
   const start = at(d, hh, mm);
-  const end = new Date(Date.parse(start) + mins * 60000).toISOString();
+  const end = new Date(Date.parse(start) + (mins || 0) * 60000).toISOString();
   if (Date.parse(end) > now) return; // skip anything in the future (if run early in the day)
   sql += `INSERT INTO work_logs (user_id, task_id, platform, account, category, description, proof, started_at, ended_at, minutes, source, created_at)
-VALUES (2, ${q(task)}, ${q(platform)}, ${q(account)}, ${q(category)}, ${q(desc)}, ${q(proof)}, ${q(start)}, ${q(end)}, ${mins}, ${q(source)}, ${q(end)});\n`;
+VALUES (2, ${q(task)}, ${q(platform)}, ${q(account)}, ${q(category)}, ${q(desc)}, ${q(proof)}, ${q(start)}, ${q(end)}, ${mins ?? 'NULL'}, ${q(source)}, ${q(end)});\n`;
 });
 
 // a timer that is running right now (25 min)
