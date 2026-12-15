@@ -85,3 +85,50 @@ CREATE TABLE IF NOT EXISTS summaries (
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   UNIQUE(kind, period)
 );
+
+-- ---------- notifications ----------
+CREATE TABLE IF NOT EXISTS notifications (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  type        TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  body        TEXT,
+  task_id     INTEGER,
+  link        TEXT,                        -- app tab to open: today | tasks | dash | logs
+  dedupe_key  TEXT UNIQUE,                 -- same key is never sent twice
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  read_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, id);
+CREATE INDEX IF NOT EXISTS idx_notif_unread ON notifications(user_id) WHERE read_at IS NULL;
+
+-- Web Push subscriptions (one per browser / phone)
+CREATE TABLE IF NOT EXISTS push_subs (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id     INTEGER NOT NULL REFERENCES users(id),
+  endpoint    TEXT NOT NULL UNIQUE,
+  p256dh      TEXT,
+  auth        TEXT,
+  ua          TEXT,
+  fail_count  INTEGER NOT NULL DEFAULT 0,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS idx_push_user ON push_subs(user_id);
+
+-- per-user: notification types muted on phone (JSON array); in-app list always keeps them
+CREATE TABLE IF NOT EXISTS user_prefs (
+  user_id   INTEGER PRIMARY KEY REFERENCES users(id),
+  push_off  TEXT NOT NULL DEFAULT '[]'
+);
+
+-- owner settings (notification timings, work days)
+CREATE TABLE IF NOT EXISTS app_settings (
+  key    TEXT PRIMARY KEY,
+  value  TEXT NOT NULL
+);
+
+-- which daily scheduled checks already ran ("2026-12-15:digest")
+CREATE TABLE IF NOT EXISTS job_runs (
+  key         TEXT PRIMARY KEY,
+  created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);

@@ -81,6 +81,9 @@ async function boot() {
     return;
   }
   render();
+  if (S.me) relinkPush();
+  const nId = new URLSearchParams(location.search).get('n');
+  if (nId) { history.replaceState(null, '', '/'); if (S.me) openNotifById(nId); }
 }
 
 function render() {
@@ -132,6 +135,7 @@ async function renderLogin() {
     S.me = await api('/login', { body: { userId: sel, pin: $('.pin').value } });
     S.tab = null;
     render();
+    relinkPush();
   });
 }
 
@@ -143,12 +147,18 @@ function renderShell() {
   $('#app').innerHTML = `<header class="topbar">
       <div class="brand">Jainco Work Tracker<small>Kaam ki visibility</small></div>
       <nav class="tabs">${tabs.map(([k, v]) => `<button class="tab ${k === S.tab ? 'active' : ''}" data-tab="${k}">${ICONS[k] || ''}<span>${v}</span></button>`).join('')}</nav>
-      <div class="who">${esc(S.me.name)}
+      <div class="who"><button class="bell" id="bell" aria-label="Notifications"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg><span class="bcount hidden" id="bellcount">0</span></button><span class="wname">${esc(S.me.name)}</span>
         ${S.me.role !== 'owner' ? '<button class="btn small ghost" id="mypin">PIN badlo</button>' : ''}
         <button class="btn small" id="logout">Logout</button></div>
     </header><main id="view"><div class="muted">Load ho raha hai…</div></main>`;
   $('.tabs').onclick = (e) => { const b = e.target.closest('.tab'); if (b) { S.tab = b.dataset.tab; render(); window.scrollTo(0, 0); } };
-  $('#logout').onclick = guard(async () => { await api('/logout', { body: {} }); S.me = null; render(); });
+  $('#logout').onclick = guard(async () => {
+    const sub = await pushSub().catch(() => null); // stop this user's pushes on this device
+    if (sub) await api('/push/unsubscribe', { body: { endpoint: sub.endpoint } }).catch(() => {});
+    await api('/logout', { body: {} }); S.me = null; render();
+  });
+  $('#bell').onclick = guard(notifPanel);
+  refreshBadge();
   const mp = $('#mypin'); if (mp) mp.onclick = () => changePin(S.me.id, 'Apna naya PIN');
   const views = { today: viewToday, tasks: viewTasks, logs: viewLogs, dash: viewDash, settings: viewSettings, guide: viewGuide };
   guard(views[S.tab])();
@@ -467,6 +477,10 @@ async function viewTasks() {
     if (e.target.closest('select,button,a')) return;
     taskDetail(tasks.find((x) => x.id === Number(el.dataset.openTask)));
   }));
+  if (S.openTaskId) {
+    const t = tasks.find((x) => x.id === S.openTaskId); S.openTaskId = null;
+    if (t) { $(`[data-open-task="${t.id}"]`)?.scrollIntoView({ block: 'center' }); taskDetail(t); } else toast('Ye task ab nahi hai (delete ho gaya)', true);
+  }
 }
 
 function taskCard(t) {
@@ -532,10 +546,15 @@ async function taskDetail(t) {
     <div class="list">${updates.length ? updates.map((u) => `<div class="item"><span class="st-${u.status}"><b>${STATUS_LABEL[u.status] || u.status}</b></span>
       <span class="muted" style="font-size:13px"> · ${esc(u.user_name)} · ${fmtDate(istDayOf(u.created_at))} ${fmtTime(u.created_at)}</span>
       ${u.note ? `<div>${esc(u.note)}</div>` : ''}</div>`).join('') : '<div class="empty">Abhi koi update nahi</div>'}</div>
+    <div class="ping"><input type="text" data-msg placeholder="${S.me.role === 'owner' ? 'Employee ko is task pe message…' : 'Mayank ko is task pe message…'}" maxlength="400"><button class="btn small" data-send>Bhejo</button></div>
     <div class="actions">${canDelete ? '<button class="btn danger" data-del style="margin-right:auto">Delete</button>' : ''}
       <button class="btn" data-x>Band karo</button><button class="btn primary" data-edit>Edit</button></div>`, (m, close) => {
     $('[data-x]', m).onclick = close;
     $('[data-edit]', m).onclick = () => { close(); taskForm(t); };
+    $('[data-send]', m).onclick = guard(async () => {
+      const text = $('[data-msg]', m).value.trim(); if (!text) throw new Error('Message likho');
+      await api('/ping', { body: { taskId: t.id, text } }); $('[data-msg]', m).value = ''; toast('Message bhej diya');
+    });
     const d = $('[data-del]', m);
     if (d) d.onclick = guard(async () => { if (!confirm('Task delete karna hai? Iski entries rahengi, bas task se link hat jayega.')) return; await api('/tasks/' + t.id, { method: 'DELETE' }); close(); render(); });
   });
@@ -641,7 +660,12 @@ async function viewSettings() {
       ${u.role !== 'owner' ? `<button class="btn small" data-act="${u.id}" data-on="${u.active ? 0 : 1}">${u.active ? 'Band karo' : 'Chalu karo'}</button>` : ''}</div></div></div>`).join('')}</div></div>
     <div class="card"><h2>Naya employee</h2><label class="f">Naam</label><input type="text" id="nu">
       <label class="f">PIN (4–8 digit)</label><input type="password" inputmode="numeric" id="npn" maxlength="8">
-      <div class="spacer"></div><button class="btn primary" id="adduser">Add karo</button></div></div>`;
+      <div class="spacer"></div><button class="btn primary" id="adduser">Add karo</button></div></div>
+    <div class="grid g2" style="margin-top:16px"><div class="card" id="ntimes"><div class="muted">Load ho raha hai…</div></div>
+      <div class="card"><h2>Aapke notifications</h2><p class="muted" style="margin-top:0">Is phone/PC pe push chalu karna, test bhejna, aur kaunse type aayein — sab yahan.</p>
+        <button class="btn primary" id="myprefs">Notification settings kholo</button></div></div>`;
+  settingsNotifCard($('#ntimes')).catch((e) => toast(e.message, true));
+  $('#myprefs').onclick = guard(notifPrefs);
   $$('[data-pin]').forEach((b) => b.onclick = () => changePin(Number(b.dataset.pin), `${b.dataset.name} ka naya PIN`));
   $$('[data-act]').forEach((b) => b.onclick = guard(async () => { await api('/users/' + b.dataset.act, { method: 'PATCH', body: { active: b.dataset.on === '1' } }); render(); }));
   $('#adduser').onclick = guard(async () => { await api('/users', { body: { name: $('#nu').value, pin: $('#npn').value } }); toast('Employee add ho gaya'); render(); });
@@ -699,6 +723,13 @@ function viewGuide() {
         <div class="list"><div><b class="st-todo">Shuru nahi</b> — abhi haath nahi lagaya</div><div><b class="st-in_progress">Chal raha</b> — kaam ho raha hai</div>
         <div><b class="st-blocked">Atka hua</b> — kisi aur pe ruka hai (reason ke saath)</div><div><b class="st-done">Done</b> — poora ho gaya</div></div></div>
     </div>
+    <div class="card" style="margin-top:16px"><h2>🔔 Notifications</h2>
+      <ul class="plain"><li>Upar 🔔 dabao: saare notifications, naye wale bold. Kisi pe click karo to seedha us task / page pe pahunchoge.</li>
+      <li><b>Phone pe pop-up</b> ke liye 🔔 → <i>Chalu karo</i>. iPhone pe pehle app ko Home Screen pe add karna zaroori hai. Har phone / PC pe ek baar chalu karna padta hai.</li>
+      <li><b>Employee ko:</b> naya task, deadline badli, subah ki list, aaj due, "din band karo", timer bhool gaye, Mayank ka message.</li>
+      <li><b>Mayank ko:</b> employee ne task add kiya, task atka (reason ke saath), task done, din band hua / nahi hua, dopahar tak koi entry nahi, late tasks, raat ka AI summary, galat PIN.</li>
+      <li>Kisi task pe click karke neeche <i>message</i> bhej sakte ho — dusre ko notification jayega.</li>
+      <li>⚙︎ se chuno kaunse phone pe aayein. Timings (subah report kab, din band reminder kab) Mayank Settings mein badal sakte hain.</li></ul></div>
     <div class="card" style="margin-top:16px"><h2>Phone pe app install karo</h2>
       <ul class="plain"><li><b>Android (Chrome):</b> app kholo → ⋮ menu → <i>Install app</i> / <i>Add to Home screen</i>.</li>
       <li><b>iPhone (Safari):</b> Share button → <i>Add to Home Screen</i>.</li>
@@ -707,6 +738,164 @@ function viewGuide() {
 
 // PWA: service worker (offline shell + installable)
 if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
+
+// ---------- NOTIFICATIONS ----------
+const NOTIF_GROUP = { task_assigned: 'task', task_changed: 'task', staff_task: 'task', task_removed: 'task', task_status: 'task',
+  task_done: 'ok', day_closed: 'ok', task_blocked: 'bad', overdue: 'bad', security: 'bad', no_activity: 'bad', close_missing: 'bad',
+  digest: 'rem', due_today: 'rem', close_reminder: 'rem', long_timer: 'rem', summary_ready: 'rem', ping: 'msg' };
+const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const ago = (iso) => {
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (m < 1) return 'abhi'; if (m < 60) return `${m} min`; if (m < 1440) return `${Math.floor(m / 60)} ghante`;
+  return fmtDate(istDayOf(iso));
+};
+const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+
+async function refreshBadge() {
+  if (!S.me) return;
+  try {
+    const { unread } = await api('/notifications/count');
+    S.unread = unread;
+    const b = $('#bellcount');
+    if (b) { b.textContent = unread > 99 ? '99+' : unread; b.classList.toggle('hidden', !unread); }
+    if (navigator.setAppBadge) (unread ? navigator.setAppBadge(unread) : navigator.clearAppBadge()).catch(() => {});
+  } catch {}
+}
+setInterval(() => { if (document.visibilityState === 'visible') refreshBadge(); }, 60000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshBadge(); });
+
+async function pushSub() {
+  if (!pushSupported()) return null;
+  const reg = await navigator.serviceWorker.ready;
+  return reg.pushManager.getSubscription();
+}
+async function enablePush() {
+  if (!pushSupported()) throw new Error(isIOS && !standalone() ? 'iPhone pe pehle Share → "Add to Home Screen" karo, phir wahan se app kholke chalu karo' : 'Ye browser push notifications support nahi karta');
+  if (!S.cfg.vapidPublicKey) throw new Error('Server pe push abhi set nahi hai (VAPID_JWK secret daalna hai)');
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') throw new Error('Permission nahi mili. Browser settings → Notifications → Allow karo.');
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(S.cfg.vapidPublicKey) });
+  await api('/push/subscribe', { body: sub.toJSON() });
+}
+async function disablePush() {
+  const sub = await pushSub();
+  if (sub) { await api('/push/unsubscribe', { body: { endpoint: sub.endpoint } }).catch(() => {}); await sub.unsubscribe(); }
+}
+// after login: if this device already allowed push, link it to whoever just logged in
+async function relinkPush() {
+  try { if (pushSupported() && Notification.permission === 'granted') { const s = await pushSub(); if (s) await api('/push/subscribe', { body: s.toJSON() }); } } catch {}
+}
+
+function goTo(n) {
+  if (n.task_id) { S.tab = 'tasks'; S.taskFilter = 'all'; S.openTaskId = n.task_id; return render(); }
+  const own = S.me.role === 'owner';
+  let tab = n.link || (own ? 'dash' : 'today');
+  if (own && tab === 'today') tab = 'dash';
+  if (!own && (tab === 'dash' || tab === 'settings')) tab = 'today';
+  S.tab = tab; render(); window.scrollTo(0, 0);
+}
+
+async function openNotifById(id) {
+  try {
+    const { items } = await api('/notifications');
+    const n = items.find((x) => x.id === Number(id));
+    await api('/notifications/read', { body: { ids: [Number(id)] } });
+    if (n) goTo(n); else refreshBadge();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function notifPanel() {
+  const { items, unread } = await api('/notifications');
+  const sub = await pushSub().catch(() => null);
+  const showPushBanner = S.cfg.vapidPublicKey && !sub && (pushSupported() || isIOS);
+  modal(`<h2 class="nhead">Notifications ${unread ? `<span class="badge high">${unread} naye</span>` : ''}
+      <span class="row auto" style="flex:0 0 auto;gap:6px">${unread ? '<button class="btn small" data-all>Sab padh liya</button>' : ''}<button class="btn small" data-prefs>⚙︎</button></span></h2>
+    ${showPushBanner ? `<div class="pushbar"><div><b>Phone / PC pe bhi notification chahiye?</b><div class="muted" style="font-size:13px">${isIOS && !standalone() ? 'iPhone: pehle Share → Add to Home Screen, phir wahan se app kholo.' : 'App band ho tab bhi aayega.'}</div></div><button class="btn primary small" data-push>Chalu karo</button></div>` : ''}
+    <div class="nlist">${items.length ? items.map((n) => `<button class="nitem ${n.read_at ? '' : 'unread'}" data-n="${n.id}">
+        <span class="ndot ${NOTIF_GROUP[n.type] || 'task'}"></span>
+        <span class="nbody"><span class="ntitle">${esc(n.title)}</span>${n.body ? `<span class="ntext">${esc(n.body)}</span>` : ''}<span class="ntime">${ago(n.created_at)}</span></span>
+      </button>`).join('') : '<div class="empty">Abhi koi notification nahi</div>'}</div>
+    <div class="actions"><button class="btn" data-x>Band karo</button></div>`, (m, close) => {
+    $('[data-x]', m).onclick = close;
+    const all = $('[data-all]', m);
+    if (all) all.onclick = guard(async () => { await api('/notifications/read', { body: { all: true } }); close(); refreshBadge(); });
+    $('[data-prefs]', m).onclick = () => { close(); notifPrefs(); };
+    const p = $('[data-push]', m);
+    if (p) p.onclick = guard(async () => { await enablePush(); toast('Notifications chalu ✓'); close(); notifPanel(); });
+    $('.nlist', m).onclick = guard(async (e) => {
+      const b = e.target.closest('[data-n]'); if (!b) return;
+      const n = items.find((x) => x.id === Number(b.dataset.n));
+      if (!n.read_at) await api('/notifications/read', { body: { ids: [n.id] } });
+      close(); refreshBadge(); goTo(n);
+    });
+  });
+}
+
+async function notifPrefs() {
+  const prefs = await api('/prefs');
+  const sub = await pushSub().catch(() => null);
+  const perm = 'Notification' in window ? Notification.permission : 'unsupported';
+  const state = !pushSupported() ? (isIOS && !standalone() ? 'iPhone pe Home Screen wale app se hi chalega' : 'Ye browser support nahi karta')
+    : !prefs.pushReady ? 'Server pe push set nahi hai (VAPID_JWK)'
+    : perm === 'denied' ? 'Browser ne block kiya hai — browser settings se Allow karo' : sub ? 'Is device pe chalu hai ✓' : 'Is device pe band hai';
+  const off = new Set(prefs.pushOff);
+  modal(`<h2>Notification settings</h2>
+    <div class="pushbar"><div><b>Is device pe push</b><div class="muted" style="font-size:13px">${esc(state)}${prefs.devices ? ` · ${prefs.devices} device(s) jude` : ''}</div></div>
+      <div class="row auto" style="flex:0 0 auto;gap:6px">${sub ? '<button class="btn small" data-test>Test bhejo</button><button class="btn small" data-off>Band karo</button>' : (pushSupported() && prefs.pushReady && perm !== 'denied' ? '<button class="btn primary small" data-on>Chalu karo</button>' : '')}</div></div>
+    <h3>Phone pe kaunse aayein</h3>
+    <p class="muted" style="margin-top:0;font-size:13px">App ke andar 🔔 list mein sab dikhenge. Yahan sirf phone/PC pop-up chuno.</p>
+    <div class="toggles">${prefs.types.map((t) => `<label class="tog"><input type="checkbox" data-type="${t.key}" ${off.has(t.key) ? '' : 'checked'}><span>${esc(t.label)}</span></label>`).join('')}</div>
+    <div class="actions"><button class="btn" data-x>Band karo</button></div>`, (m, close) => {
+    $('[data-x]', m).onclick = close;
+    const on = $('[data-on]', m), offB = $('[data-off]', m), test = $('[data-test]', m);
+    if (on) on.onclick = guard(async () => { await enablePush(); toast('Chalu ✓'); close(); notifPrefs(); });
+    if (offB) offB.onclick = guard(async () => { await disablePush(); toast('Is device pe band'); close(); notifPrefs(); });
+    if (test) test.onclick = guard(async () => { await api('/push/test', { body: {} }); toast('Bheja — 5–10 second mein aana chahiye'); setTimeout(refreshBadge, 1500); });
+    $('.toggles', m).onchange = guard(async () => {
+      const pushOff = $$('[data-type]', m).filter((c) => !c.checked).map((c) => c.dataset.type);
+      await api('/prefs', { method: 'PUT', body: { pushOff } });
+      toast('Save ho gaya');
+    });
+  });
+}
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
+  if (e.data?.type === 'open-notif' && S.me) openNotifById(e.data.id);
+});
+
+// owner: notification timings card (rendered inside Settings)
+async function settingsNotifCard(box) {
+  const s = await api('/settings');
+  const days = s.work_days.split(',');
+  const DAYS = [['1', 'Som'], ['2', 'Mangal'], ['3', 'Budh'], ['4', 'Guru'], ['5', 'Shukra'], ['6', 'Shani'], ['0', 'Ravi']];
+  const row = (k, label, hint) => `<div class="trow"><div><b>${label}</b><div class="muted" style="font-size:12px">${hint}</div></div><input type="time" data-k="${k}" value="${s[k]}"></div>`;
+  box.innerHTML = `<h2>Notification timings</h2>
+    ${row('digest_time', 'Subah ki report', 'Dono ko: aaj kya due / late; aapko kal ka hisaab')}
+    ${row('inactivity_time', 'Koi entry nahi?', 'Tab tak kuch log nahi hua to dono ko')}
+    ${row('due_time', 'Aaj due reminder', 'Employee ko: aaj ke open tasks')}
+    ${row('close_time', '"Din band karo"', 'Employee ko, agar status nahi bataya')}
+    ${row('summary_time', 'Raat ka summary', 'Aapko: AI summary + din band nahi hua')}
+    <div class="trow"><div><b>Timer reminder</b><div class="muted" style="font-size:12px">Itne ghante se timer chal raha ho to</div></div><input type="number" min="1" max="12" data-k="long_timer_hours" value="${s.long_timer_hours}" style="width:90px"></div>
+    <label class="f">Kaam ke din (in din hi time wale reminders aayenge)</label>
+    <div class="chips" id="wdays">${DAYS.map(([v, l]) => `<button type="button" class="chip ${days.includes(v) ? 'on' : ''}" data-d="${v}">${l}</button>`).join('')}</div>
+    <div class="spacer"></div>
+    <div class="row"><button class="btn primary auto" data-save>Save</button><button class="btn auto" data-run title="Jo reminder ka time ho chuka hai aur aaj nahi gaya, wo abhi bhejo">Abhi check chalao</button></div>`;
+  $('#wdays', box).onclick = (e) => { const c = e.target.closest('.chip'); if (c) c.classList.toggle('on'); };
+  $('[data-save]', box).onclick = guard(async () => {
+    const b = {}; $$('[data-k]', box).forEach((i) => { b[i.dataset.k] = i.value; });
+    b.work_days = $$('#wdays .chip.on', box).map((c) => c.dataset.d).join(',');
+    await api('/settings', { method: 'PUT', body: b }); toast('Timings save ho gayi');
+  });
+  $('[data-run]', box).onclick = guard(async () => {
+    const r = await api('/admin/run-checks', { body: {} });
+    toast(r.jobs.length ? `Chala: ${r.jobs.join(', ')} · ${r.notified} logon ko bheja` : (r.workday ? 'Abhi koi naya reminder due nahi' : 'Aaj chhutti ka din hai (settings)'));
+    refreshBadge();
+  });
+}
 
 // users list for owner task assignment
 async function loadUsers() { if (S.me?.role === 'owner' && !S.users) { try { S.users = await api('/users'); } catch {} } }

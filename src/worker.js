@@ -1,4 +1,6 @@
 // Jainco Work Tracker — Cloudflare Worker API
+import { DurableObject } from 'cloudflare:workers';
+import { NOTIF_TYPES, notify, statusNotifs, createdNotifs, activeUsers, getSettings, cleanSettings, vapidPublicKey, runChecks, fmtDay } from './notify.js';
 // Routes: /api/*  (everything else is served from ./public)
 
 const PLATFORMS = ['Amazon', 'Flipkart', 'Meesho', 'Other'];
@@ -152,6 +154,13 @@ function taskInsert(DB, me, b, assigned) {
     start, due, assigned, me.id, me.role);
 }
 
+async function tasksById(DB, ids) {
+  const list = [...new Set(ids.filter(Boolean))];
+  if (!list.length) return new Map();
+  const r = (await DB.prepare(`SELECT * FROM tasks WHERE id IN (${list.map(() => '?').join(',')})`).bind(...list).all()).results;
+  return new Map(r.map((t) => [t.id, t]));
+}
+
 // Statements to change a task's status and record it in its history.
 function statusUpdate(DB, me, it) {
   const id = Number(it.taskId);
@@ -167,7 +176,7 @@ function statusUpdate(DB, me, it) {
 }
 
 // ---------- routes ----------
-async function route(req, env, url) {
+async function route(req, env, url, ctx) {
   const path = url.pathname.replace(/\/+$/, '');
   const method = req.method;
   const DB = env.DB;
@@ -182,7 +191,7 @@ async function route(req, env, url) {
   if (path === '/api/config' && method === 'GET') {
     const c = await DB.prepare('SELECT COUNT(*) AS n FROM users').first();
     return json({ platforms: PLATFORMS, accounts: ACCOUNTS, categories: CATEGORIES, statuses: STATUSES,
-      priorities: PRIORITIES, needsSetup: c.n === 0, today: istDate() });
+      priorities: PRIORITIES, needsSetup: c.n === 0, today: istDate(), vapidPublicKey: vapidPublicKey(env) });
   }
 
   if (path === '/api/setup' && method === 'POST') {
@@ -216,6 +225,11 @@ async function route(req, env, url) {
       const fc = u.failed_count + 1;
       const lock = fc >= MAX_FAILED ? new Date(Date.now() + LOCK_MINUTES * 60000).toISOString() : null;
       await DB.prepare('UPDATE users SET failed_count = ?, locked_until = ? WHERE id = ?').bind(lock ? 0 : fc, lock, u.id).run();
+      if (lock) {
+        const { owners } = await activeUsers(DB);
+        await notify(env, ctx, owners.map((o) => ({ userId: o.id, type: 'security', link: 'settings', dedupe: `lock:${u.id}:${lock}`,
+          title: `${u.name} ka account ${LOCK_MINUTES} min ke liye lock`, body: `${MAX_FAILED} baar galat PIN daala gaya. Aap nahi the to PIN badal do.` })));
+      }
       bad('PIN galat hai', 401);
     }
     const token = randomHex(32);
@@ -307,7 +321,10 @@ async function route(req, env, url) {
     const b = await body(req);
     const assigned = b.assigned_to ? Number(b.assigned_to) : await defaultAssignee(DB, me);
     const r = await taskInsert(DB, me, b, assigned).run();
-    return json({ id: r.meta.last_row_id });
+    const id = r.meta.last_row_id;
+    const t = await DB.prepare('SELECT * FROM tasks WHERE id = ?').bind(id).first();
+    await notify(env, ctx, createdNotifs(me, await activeUsers(DB), [t]));
+    return json({ id });
   }
 
   m = path.match(/^\/api\/tasks\/(\d+)$/);
@@ -346,18 +363,34 @@ async function route(req, env, url) {
         .bind(id, me.id, b.status, str(b.blocked_reason || b.note, 500)));
     }
     await DB.batch(stmts);
+    const users = await activeUsers(DB);
+    const items = statusNotifs(me, users, b.status !== undefined ? [{ task: t, status: b.status, note: str(b.blocked_reason || b.note, 500) }] : []);
+    // owner changed deadline / priority / title of someone else's task
+    const changed = [];
+    if (b.due_date !== undefined && b.due_date !== t.due_date) changed.push(`Deadline: ${fmtDay(b.due_date)}`);
+    if (b.priority !== undefined && b.priority !== t.priority) changed.push(`Priority: ${b.priority}`);
+    if (b.title !== undefined && str(b.title, 200) !== t.title) changed.push('Naam badla');
+    const assignee = b.assigned_to !== undefined ? (b.assigned_to ? Number(b.assigned_to) : null) : t.assigned_to;
+    if (isOwner && assignee && assignee !== me.id) {
+      if (assignee !== t.assigned_to) items.push(...createdNotifs(me, users, [{ ...t, ...(b.title ? { title: str(b.title, 200) } : {}), due_date: due, assigned_to: assignee }]));
+      else if (changed.length) items.push({ userId: assignee, type: 'task_changed', taskId: id, link: 'tasks', title: `Task badla: ${str(b.title, 200) || t.title}`, body: changed.join(' · ') });
+    }
+    await notify(env, ctx, items);
     return json({ ok: true });
   }
   if (m && method === 'DELETE') {
     const id = Number(m[1]);
-    const t = await DB.prepare('SELECT created_by FROM tasks WHERE id = ?').bind(id).first();
+    const t = await DB.prepare('SELECT * FROM tasks WHERE id = ?').bind(id).first();
     if (!t) bad('Task nahi mila', 404);
     if (!isOwner && t.created_by !== me.id) bad('Sirf apna banaya task delete kar sakte ho', 403);
     await DB.batch([
       DB.prepare('UPDATE work_logs SET task_id = NULL WHERE task_id = ?').bind(id),
       DB.prepare('DELETE FROM task_updates WHERE task_id = ?').bind(id),
+      DB.prepare('UPDATE notifications SET task_id = NULL WHERE task_id = ?').bind(id),
       DB.prepare('DELETE FROM tasks WHERE id = ?').bind(id),
     ]);
+    if (isOwner && t.assigned_to && t.assigned_to !== me.id && t.status !== 'done')
+      await notify(env, ctx, [{ userId: t.assigned_to, type: 'task_removed', link: 'tasks', title: `Task hata diya: ${t.title}`, body: `${me.name} ne delete kiya` }]);
     return json({ ok: true });
   }
 
@@ -365,8 +398,19 @@ async function route(req, env, url) {
   if (path === '/api/tasks/close-day' && method === 'POST') {
     const b = await body(req);
     const items = Array.isArray(b.updates) ? b.updates.slice(0, 100) : bad('updates chahiye');
+    const before = await tasksById(DB, items.map((it) => Number(it.taskId)));
     const stmts = items.flatMap((it) => statusUpdate(DB, me, it));
     if (stmts.length) await DB.batch(stmts);
+    const users = await activeUsers(DB);
+    const out = statusNotifs(me, users, items.map((it) => ({ task: before.get(Number(it.taskId)), status: it.status, note: str(it.note, 500) })));
+    if (!isOwner && items.length) {
+      const c = { done: 0, in_progress: 0, blocked: 0, todo: 0 };
+      items.forEach((it) => { c[it.status] = (c[it.status] || 0) + 1; });
+      const atka = items.filter((it) => it.status === 'blocked').map((it) => `• ${before.get(Number(it.taskId))?.title}: ${str(it.note, 120)}`);
+      for (const o of users.owners) out.push({ userId: o.id, type: 'day_closed', link: 'dash', dedupe: `dayclose:${me.id}:${istDate()}:${Date.now()}`,
+        title: `${me.name} ne din band kiya`, body: [`${c.done} done · ${c.in_progress} chal rahe · ${c.blocked} atke`, ...atka].join('\n') });
+    }
+    await notify(env, ctx, out);
     return json({ ok: true, count: items.length });
   }
 
@@ -544,14 +588,108 @@ Note:
     const newTasks = Array.isArray(b.newTasks) ? b.newTasks.slice(0, 20) : [];
     const updates = Array.isArray(b.updates) ? b.updates.slice(0, 50) : [];
     const assigned = await defaultAssignee(DB, me);
+    const before = await tasksById(DB, updates.map((u) => Number(u.taskId)));
     const stmts = [
       ...newTasks.map((x) => taskInsert(DB, me, x, x.assigned_to ? Number(x.assigned_to) : assigned)),
       ...updates.flatMap((u) => statusUpdate(DB, me, u)),
       ...logs.flatMap((l) => logInsert(DB, me, { ...l, source: 'ai' })),
     ];
     if (!stmts.length) bad('Save karne ke liye kuch nahi');
-    await DB.batch(stmts);
+    const res = await DB.batch(stmts);
+    const newIds = res.slice(0, newTasks.length).map((r) => r.meta.last_row_id);
+    const created = newIds.length ? await tasksById(DB, newIds) : new Map();
+    const users = await activeUsers(DB);
+    await notify(env, ctx, [
+      ...createdNotifs(me, users, [...created.values()]),
+      ...statusNotifs(me, users, updates.map((u) => ({ task: before.get(Number(u.taskId)), status: u.status, note: str(u.note, 500) }))),
+    ]);
     return json({ ok: true, logs: logs.length, newTasks: newTasks.length, updates: updates.length });
+  }
+
+  // ----- notifications -----
+  if (path === '/api/notifications' && method === 'GET') {
+    const r = (await DB.prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 60').bind(me.id).all()).results;
+    const unread = (await DB.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(me.id).first()).n;
+    return json({ items: r, unread });
+  }
+  if (path === '/api/notifications/count' && method === 'GET') {
+    return json({ unread: (await DB.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(me.id).first()).n });
+  }
+  // used by the service worker when a push arrives
+  if (path === '/api/notifications/feed' && method === 'GET') {
+    const after = Number(url.searchParams.get('after')) || 0;
+    const items = (await DB.prepare('SELECT id, type, title, body, task_id, link FROM notifications WHERE user_id = ? AND read_at IS NULL AND id > ? ORDER BY id DESC LIMIT 5')
+      .bind(me.id, after).all()).results;
+    const latest = items[0] || (await DB.prepare('SELECT id, type, title, body, task_id, link FROM notifications WHERE user_id = ? AND read_at IS NULL ORDER BY id DESC LIMIT 1').bind(me.id).first());
+    const unread = (await DB.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(me.id).first()).n;
+    return json({ items, latest: latest || null, unread });
+  }
+  if (path === '/api/notifications/read' && method === 'POST') {
+    const b = await body(req);
+    if (b.all) await DB.prepare('UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL').bind(nowISO(), me.id).run();
+    else {
+      const ids = (Array.isArray(b.ids) ? b.ids : []).map(Number).filter(Boolean).slice(0, 200);
+      if (ids.length) await DB.prepare(`UPDATE notifications SET read_at = ? WHERE user_id = ? AND read_at IS NULL AND id IN (${ids.map(() => '?').join(',')})`).bind(nowISO(), me.id, ...ids).run();
+    }
+    return json({ ok: true });
+  }
+  if (path === '/api/ping' && method === 'POST') {
+    const b = await body(req);
+    const text = str(b.text, 400); if (!text) bad('Message khali hai');
+    const t = b.taskId ? await DB.prepare('SELECT id, title, assigned_to FROM tasks WHERE id = ?').bind(Number(b.taskId)).first() : null;
+    const users = await activeUsers(DB);
+    let to = b.to ? [Number(b.to)] : isOwner ? (t?.assigned_to && t.assigned_to !== me.id ? [t.assigned_to] : users.employees.map((e) => e.id)) : users.owners.map((o) => o.id);
+    to = to.filter((id) => id !== me.id && users.byId.has(id));
+    if (!to.length) bad('Kisko bhejna hai, samajh nahi aaya');
+    await notify(env, ctx, to.map((uid) => ({ userId: uid, type: 'ping', taskId: t?.id, link: t ? 'tasks' : (users.byId.get(uid).role === 'owner' ? 'dash' : 'today'),
+      title: `${me.name}${t ? ' · ' + t.title : ''}`, body: text })));
+    return json({ ok: true, sent: to.length });
+  }
+  if (path === '/api/push/subscribe' && method === 'POST') {
+    const b = await body(req);
+    const ep = str(b.endpoint, 1000);
+    if (!ep || !/^https:\/\//.test(ep)) bad('Subscription galat');
+    await DB.prepare(`INSERT INTO push_subs (user_id, endpoint, p256dh, auth, ua) VALUES (?,?,?,?,?)
+        ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, fail_count = 0`)
+      .bind(me.id, ep, str(b.keys?.p256dh, 200), str(b.keys?.auth, 100), str(req.headers.get('user-agent'), 200)).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/push/unsubscribe' && method === 'POST') {
+    const b = await body(req);
+    await DB.prepare('DELETE FROM push_subs WHERE endpoint = ? AND user_id = ?').bind(str(b.endpoint, 1000), me.id).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/push/test' && method === 'POST') {
+    await notify(env, ctx, [{ userId: me.id, type: 'ping', link: isOwner ? 'dash' : 'today', title: 'Test notification ✓', body: 'Notifications chal rahe hain.' }]);
+    return json({ ok: true });
+  }
+  if (path === '/api/prefs' && method === 'GET') {
+    const p = await DB.prepare('SELECT push_off FROM user_prefs WHERE user_id = ?').bind(me.id).first();
+    const types = Object.entries(NOTIF_TYPES).filter(([, v]) => v.to === 'both' || v.to === me.role).map(([k, v]) => ({ key: k, label: v.label }));
+    const subs = (await DB.prepare('SELECT COUNT(*) n FROM push_subs WHERE user_id = ?').bind(me.id).first()).n;
+    return json({ pushOff: p ? JSON.parse(p.push_off) : [], types, pushReady: !!env.VAPID_JWK, devices: subs });
+  }
+  if (path === '/api/prefs' && method === 'PUT') {
+    const b = await body(req);
+    const off = (Array.isArray(b.pushOff) ? b.pushOff : []).filter((k) => k in NOTIF_TYPES);
+    await DB.prepare('INSERT INTO user_prefs (user_id, push_off) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET push_off = excluded.push_off')
+      .bind(me.id, JSON.stringify(off)).run();
+    return json({ ok: true });
+  }
+  if (path === '/api/settings' && method === 'GET') {
+    if (!isOwner) bad('Sirf owner', 403);
+    return json(await getSettings(DB));
+  }
+  if (path === '/api/settings' && method === 'PUT') {
+    if (!isOwner) bad('Sirf owner', 403);
+    let clean; try { clean = cleanSettings(await body(req)); } catch (e) { bad(e.message); }
+    const keys = Object.keys(clean);
+    if (keys.length) await DB.batch(keys.map((k) => DB.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, clean[k])));
+    return json(await getSettings(DB));
+  }
+  if (path === '/api/admin/run-checks' && method === 'POST') {
+    if (!isOwner) bad('Sirf owner', 403);
+    return json(await runChecks(env, { makeDailySummary }));
   }
 
   // ----- dashboard -----
@@ -676,12 +814,31 @@ Total minutes: ${dash.totalMinutes}`;
 }
 
 // ---------- entry ----------
+// Scheduler: one Durable Object whose alarm fires every 15 minutes (works on the Workers Free plan,
+// unlike cron triggers which are capped at 5 per account).
+const nextQuarter = () => { const q = 15 * 60000; return Math.ceil((Date.now() + 1000) / q) * q + 20000; };
+export class Scheduler extends DurableObject {
+  async fetch() {
+    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(nextQuarter());
+    return new Response('ok');
+  }
+  async alarm() {
+    try { await runChecks(this.env, { makeDailySummary }); } catch (e) { console.error('checks failed', e); }
+    await this.ctx.storage.setAlarm(nextQuarter());
+  }
+}
+let schedulerPinged = false;
+
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    if (!schedulerPinged && env.SCHEDULER) { // make sure the 15-min alarm exists (once per worker instance)
+      schedulerPinged = true;
+      ctx.waitUntil(env.SCHEDULER.get(env.SCHEDULER.idFromName('main')).fetch('https://scheduler/ensure').catch(() => { schedulerPinged = false; }));
+    }
     try {
-      const res = await route(req, env, url);
+      const res = await route(req, env, url, ctx);
       res.headers.set('cache-control', 'no-store');
       return res;
     } catch (e) {
@@ -689,8 +846,5 @@ export default {
       console.error(e);
       return fail('Server error: ' + (e.message || e), 500);
     }
-  },
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(makeDailySummary(env, istDate()).catch((e) => console.error('summary failed', e)));
   },
 };

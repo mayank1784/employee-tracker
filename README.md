@@ -68,6 +68,28 @@ npm run dev      # http://localhost:8787
 - **AI summary:** 8:30 PM IST ke baad (ya kisi pichle din ka) Dashboard kholte hi apne aap banta hai. Kabhi bhi "Banao" dabake bhi bana sakte ho. Cron nahi chahiye.
 - **Logs:** CSV export. **Settings:** PIN reset, naya employee add karna, kisi user ko band karna.
 
+## 🔔 Notifications
+
+App ke andar 🔔 list hamesha chalti hai. Phone/PC pe pop-up (Web Push) ke liye ek baar setup:
+
+```bash
+npm run vapid                          # ek baar hi chalana — JSON line print hogi
+npx wrangler secret put VAPID_JWK      # wo poori line paste karo
+# wrangler.toml mein VAPID_SUBJECT = "mailto:aapka-email" set karo
+npm run db:init                        # nayi tables (notifications, push_subs, settings…)
+npm run deploy                         # Scheduler (Durable Object) bhi ban jayega
+```
+
+Phir app kholo → 🔔 → **Chalu karo** (har phone / PC pe ek baar). iPhone pe pehle "Add to Home Screen".
+
+**Kisko kya aata hai**
+- Employee: naya task, deadline/priority badli, task hata diya, subah ki list, aaj due (dopahar), "din band karo" (shaam), timer bhool gaye, Mayank ka message, late task.
+- Mayank: employee ne task add kiya, task atka (reason), task done, din band kiya / nahi kiya, dopahar tak koi entry nahi, late tasks, subah ka hisaab, raat ka AI summary, 5 galat PIN se lock.
+- Timings aur kaam ke din: Settings → Notification timings. "Abhi check chalao" se turant test.
+- ⚙︎ (🔔 ke andar) se har user chun sakta hai kaunse phone pe aayein.
+
+**Kaise chalta hai:** time wale reminders ek Durable Object alarm (har 15 min) se chalte hain — free plan pe chalta hai, cron ki zaroorat nahi. Har reminder din mein ek hi baar jaata hai. Push mein koi text nahi jaata; phone ka service worker login cookie se app se naye notifications khud laata hai.
+
 ## Phone pe (PWA)
 - Android Chrome: ⋮ → Install app. iPhone Safari: Share → Add to Home Screen.
 - Mic ke liye HTTPS chahiye — workers.dev URL pe ye apne aap hai. (localhost pe bhi chalta hai.)

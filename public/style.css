@@ -221,3 +221,30 @@ ul.plain li{margin-bottom:8px}
   .rsave{bottom:calc(64px + env(safe-area-inset-bottom))}
   .modal .rsave{bottom:0}
 }
+
+/* ---------- notifications ---------- */
+.bell{position:relative;border:0;background:none;cursor:pointer;color:var(--ink);padding:6px;border-radius:8px;display:grid;place-items:center}
+.bell:hover{background:var(--bg)}
+.bcount{position:absolute;top:0;right:-2px;min-width:18px;height:18px;padding:0 5px;border-radius:9px;background:var(--danger);color:#fff;font-size:11px;font-weight:700;display:grid;place-items:center;line-height:1}
+.nhead{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pushbar{display:flex;gap:12px;align-items:center;justify-content:space-between;background:var(--accent-soft);border-radius:10px;padding:10px 12px;margin:8px 0 12px;flex-wrap:wrap}
+.nlist{display:flex;flex-direction:column;max-height:60vh;overflow:auto;margin:0 -8px}
+.nitem{display:flex;gap:10px;text-align:left;border:0;background:none;padding:10px 8px;border-radius:10px;cursor:pointer;width:100%;align-items:flex-start}
+.nitem:hover{background:var(--bg)}
+.nitem .ndot{width:10px;height:10px;border-radius:50%;margin-top:6px;flex:0 0 auto;opacity:.35}
+.nitem.unread .ndot{opacity:1}
+.ndot.task{background:#4338ca}.ndot.ok{background:var(--ok)}.ndot.bad{background:var(--danger)}.ndot.rem{background:var(--warn)}.ndot.msg{background:var(--accent)}
+.nbody{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ntitle{font-size:14px;color:var(--muted)}
+.nitem.unread .ntitle{color:var(--ink);font-weight:700}
+.ntext{font-size:13px;color:var(--muted);white-space:pre-line;overflow-wrap:anywhere}
+.ntime{font-size:12px;color:#9ca3af}
+.toggles{display:flex;flex-direction:column;gap:2px}
+.tog{display:flex;gap:10px;align-items:center;padding:8px 4px;border-bottom:1px dashed var(--line);font-size:14px;cursor:pointer}
+.tog input{width:18px;height:18px;accent-color:var(--accent)}
+.trow{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px dashed var(--line)}
+.trow input{width:130px}
+.ping{display:flex;gap:8px;margin-top:14px}
+.ping input{flex:1}
+@media (max-width:760px){ .wname{display:none} .who{gap:2px} }
+.nhead .btn{white-space:nowrap}
