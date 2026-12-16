@@ -73,7 +73,7 @@ const updates = [
 let sql = `PRAGMA foreign_keys = OFF;
 DROP TABLE IF EXISTS summaries; DROP TABLE IF EXISTS work_logs; DROP TABLE IF EXISTS task_updates;
 DROP TABLE IF EXISTS tasks; DROP TABLE IF EXISTS sessions; DROP TABLE IF EXISTS notifications; DROP TABLE IF EXISTS push_subs;
-DROP TABLE IF EXISTS user_prefs; DROP TABLE IF EXISTS app_settings; DROP TABLE IF EXISTS job_runs; DROP TABLE IF EXISTS users;
+DROP TABLE IF EXISTS user_prefs; DROP TABLE IF EXISTS app_settings; DROP TABLE IF EXISTS job_runs; DROP TABLE IF EXISTS emergencies; DROP TABLE IF EXISTS users;
 ${readFileSync(new URL('../schema.sql', import.meta.url), 'utf8')}
 ${user('Mayank', 'owner', '1111')}
 ${user('Rahul', 'employee', '2222')}

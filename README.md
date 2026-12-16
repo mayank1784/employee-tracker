@@ -87,6 +87,7 @@ Phir app kholo → 🔔 → **Chalu karo** (har phone / PC pe ek baar). iPhone p
 - Mayank: employee ne task add kiya, task atka (reason), task done, din band kiya / nahi kiya, dopahar tak koi entry nahi, late tasks, subah ka hisaab, raat ka AI summary, 5 galat PIN se lock.
 - Timings aur kaam ke din: Settings → Notification timings. "Abhi check chalao" se turant test.
 - ⚙︎ (🔔 ke andar) se har user chun sakta hai kaunse phone pe aayein.
+- **🚨 Emergency** (task ke andar 🚨, ya 🔔 → Emergency bhejo): dusre ka poora screen laal ho jaata hai jab tak "Dekh liya" na dabaye; mute nahi hota; 10 min mein jawab na aaye to dobara bajta hai (3 baar tak, scheduler se). Dekhne pe bhejne wale ko "✓ dekh li" + jawab aata hai.
 
 **Kaise chalta hai:** time wale reminders ek Durable Object alarm (har 15 min) se chalte hain — free plan pe chalta hai, cron ki zaroorat nahi. Har reminder din mein ek hi baar jaata hai. Push mein koi text nahi jaata; phone ka service worker login cookie se app se naye notifications khud laata hai.
 

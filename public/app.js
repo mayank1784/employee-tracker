@@ -546,7 +546,7 @@ async function taskDetail(t) {
     <div class="list">${updates.length ? updates.map((u) => `<div class="item"><span class="st-${u.status}"><b>${STATUS_LABEL[u.status] || u.status}</b></span>
       <span class="muted" style="font-size:13px"> · ${esc(u.user_name)} · ${fmtDate(istDayOf(u.created_at))} ${fmtTime(u.created_at)}</span>
       ${u.note ? `<div>${esc(u.note)}</div>` : ''}</div>`).join('') : '<div class="empty">Abhi koi update nahi</div>'}</div>
-    <div class="ping"><input type="text" data-msg placeholder="${S.me.role === 'owner' ? 'Employee ko is task pe message…' : 'Mayank ko is task pe message…'}" maxlength="400"><button class="btn small" data-send>Bhejo</button></div>
+    <div class="ping"><input type="text" data-msg placeholder="${S.me.role === 'owner' ? 'Employee ko is task pe message…' : 'Mayank ko is task pe message…'}" maxlength="400"><button class="btn small" data-send>Bhejo</button><button class="btn small sos" data-sos title="Emergency alert">🚨</button></div>
     <div class="actions">${canDelete ? '<button class="btn danger" data-del style="margin-right:auto">Delete</button>' : ''}
       <button class="btn" data-x>Band karo</button><button class="btn primary" data-edit>Edit</button></div>`, (m, close) => {
     $('[data-x]', m).onclick = close;
@@ -555,6 +555,7 @@ async function taskDetail(t) {
       const text = $('[data-msg]', m).value.trim(); if (!text) throw new Error('Message likho');
       await api('/ping', { body: { taskId: t.id, text } }); $('[data-msg]', m).value = ''; toast('Message bhej diya');
     });
+    $('[data-sos]', m).onclick = () => { close(); emergencyForm(t); };
     const d = $('[data-del]', m);
     if (d) d.onclick = guard(async () => { if (!confirm('Task delete karna hai? Iski entries rahengi, bas task se link hat jayega.')) return; await api('/tasks/' + t.id, { method: 'DELETE' }); close(); render(); });
   });
@@ -729,6 +730,7 @@ function viewGuide() {
       <li><b>Employee ko:</b> naya task, deadline badli, subah ki list, aaj due, "din band karo", timer bhool gaye, Mayank ka message.</li>
       <li><b>Mayank ko:</b> employee ne task add kiya, task atka (reason ke saath), task done, din band hua / nahi hua, dopahar tak koi entry nahi, late tasks, raat ka AI summary, galat PIN.</li>
       <li>Kisi task pe click karke neeche <i>message</i> bhej sakte ho — dusre ko notification jayega.</li>
+      <li><b>🚨 Emergency</b> (task ke andar ya 🔔 mein): dusre ka screen laal ho jayega aur "Dekh liya" dabane tak hatega nahi. Phone pe bhi zor se aata hai, mute nahi hota, 10 min mein jawab na aaye to dobara bajta hai (3 baar tak). Dekhne pe bhejne wale ko "✓ dekh li" aata hai. Sirf asli emergency ke liye — account warning, listing band, payment ruka.</li>
       <li>⚙︎ se chuno kaunse phone pe aayein. Timings (subah report kab, din band reminder kab) Mayank Settings mein badal sakte hain.</li></ul></div>
     <div class="card" style="margin-top:16px"><h2>Phone pe app install karo</h2>
       <ul class="plain"><li><b>Android (Chrome):</b> app kholo → ⋮ menu → <i>Install app</i> / <i>Add to Home screen</i>.</li>
@@ -756,14 +758,15 @@ const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g,
 async function refreshBadge() {
   if (!S.me) return;
   try {
-    const { unread } = await api('/notifications/count');
+    const { unread, emergencies } = await api('/notifications/count');
     S.unread = unread;
+    showEmergencies(emergencies);
     const b = $('#bellcount');
     if (b) { b.textContent = unread > 99 ? '99+' : unread; b.classList.toggle('hidden', !unread); }
     if (navigator.setAppBadge) (unread ? navigator.setAppBadge(unread) : navigator.clearAppBadge()).catch(() => {});
   } catch {}
 }
-setInterval(() => { if (document.visibilityState === 'visible') refreshBadge(); }, 60000);
+setInterval(() => { if (document.visibilityState === 'visible') refreshBadge(); }, 30000);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refreshBadge(); });
 
 async function pushSub() {
@@ -814,6 +817,7 @@ async function notifPanel() {
   const showPushBanner = S.cfg.vapidPublicKey && !sub && (pushSupported() || isIOS);
   modal(`<h2 class="nhead">Notifications ${unread ? `<span class="badge high">${unread} naye</span>` : ''}
       <span class="row auto" style="flex:0 0 auto;gap:6px">${unread ? '<button class="btn small" data-all>Sab padh liya</button>' : ''}<button class="btn small" data-prefs>⚙︎</button></span></h2>
+    <button class="btn sos small" data-sos style="margin-bottom:8px">🚨 Emergency bhejo ${S.me.role === 'owner' ? 'employee ko' : 'Mayank ko'}</button>
     ${showPushBanner ? `<div class="pushbar"><div><b>Phone / PC pe bhi notification chahiye?</b><div class="muted" style="font-size:13px">${isIOS && !standalone() ? 'iPhone: pehle Share → Add to Home Screen, phir wahan se app kholo.' : 'App band ho tab bhi aayega.'}</div></div><button class="btn primary small" data-push>Chalu karo</button></div>` : ''}
     <div class="nlist">${items.length ? items.map((n) => `<button class="nitem ${n.read_at ? '' : 'unread'}" data-n="${n.id}">
         <span class="ndot ${NOTIF_GROUP[n.type] || 'task'}"></span>
@@ -824,6 +828,7 @@ async function notifPanel() {
     const all = $('[data-all]', m);
     if (all) all.onclick = guard(async () => { await api('/notifications/read', { body: { all: true } }); close(); refreshBadge(); });
     $('[data-prefs]', m).onclick = () => { close(); notifPrefs(); };
+    $('[data-sos]', m).onclick = async () => { close(); if (!S.openTasks) { try { S.openTasks = await api('/tasks?status=open'); } catch {} } emergencyForm(null); };
     const p = $('[data-push]', m);
     if (p) p.onclick = guard(async () => { await enablePush(); toast('Notifications chalu ✓'); close(); notifPanel(); });
     $('.nlist', m).onclick = guard(async (e) => {
@@ -866,6 +871,59 @@ async function notifPrefs() {
 if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
   if (e.data?.type === 'open-notif' && S.me) openNotifById(e.data.id);
 });
+
+// ---------- EMERGENCY ----------
+const EMERG_REASONS = {
+  employee: ['Account pe warning / suspension', 'Listing band / suppressed', 'Payment / settlement issue', 'Ads budget khatam', 'Stock khatam', 'Customer complaint / escalation'],
+  owner: ['Abhi call karo', 'Ye turant karo, baaki rok do', 'Is task pe kaam band karo'],
+};
+function emergencyForm(task) {
+  const reasons = EMERG_REASONS[S.me.role === 'owner' ? 'owner' : 'employee'];
+  const to = S.me.role === 'owner' ? (task?.assigned_to_name || 'employee') : 'Mayank';
+  const tasks = S.openTasks || [];
+  modal(`<h2 class="st-blocked">🚨 Emergency bhejo</h2>
+    <p class="muted" style="margin-top:0">${esc(to)} ke phone pe laal alert jayega jo "Dekh liya" dabane tak hatega nahi, aur 10 min mein jawab na aaye to dobara bajega. Sirf asli emergency ke liye.</p>
+    ${task ? `<div class="item" style="margin-bottom:8px"><b>${esc(task.title)}</b></div>` : `<label class="f">Task (optional)</label><select id="etask"><option value="">— Kisi task se nahi —</option>${tasks.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join('')}</select>`}
+    <label class="f">Kya hua?</label>${chips('reason', reasons, null)}
+    <textarea id="enote" rows="3" style="margin-top:8px" placeholder="Short mein likho: kya hua, kya chahiye" maxlength="500"></textarea>
+    <div class="actions"><button class="btn" data-x>Cancel</button><button class="btn sos" data-ok>🚨 Bhejo</button></div>`, (m, close) => {
+    bindChips(m, (k, v) => { const n = $('#enote', m); if (!n.value.trim()) n.value = v + ' — '; n.focus(); });
+    $('[data-x]', m).onclick = close;
+    $('[data-ok]', m).onclick = guard(async () => {
+      const note = $('#enote', m).value.trim().replace(/\s*—\s*$/, '');
+      if (!note) throw new Error('Kya hua, likho');
+      const taskId = task ? task.id : ($('#etask', m).value || null);
+      const r = await api('/emergency', { body: { taskId, note } });
+      close(); toast(`🚨 Bhej diya (${r.sent}). Jab wo dekhenge, aapko pata chal jayega.`);
+    });
+  });
+}
+
+let emergEl = null;
+function showEmergencies(list) {
+  if (!list?.length) { if (emergEl) { emergEl.remove(); emergEl = null; } return; }
+  const e = list[list.length - 1]; // oldest first
+  if (emergEl && emergEl.dataset.id === String(e.id)) return;
+  if (emergEl) emergEl.remove();
+  if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 600]);
+  emergEl = document.createElement('div');
+  emergEl.className = 'sos-bg'; emergEl.dataset.id = e.id;
+  emergEl.innerHTML = `<div class="sos-card" role="alertdialog" aria-labelledby="sos-t">
+    <div class="sos-icon">🚨</div>
+    <div class="sos-from">${esc(e.from_name)} · ${ago(e.created_at)} pehle${e.repushes ? ` · ${e.repushes + 1} baar bheja` : ''}</div>
+    <h2 id="sos-t">${e.task_title ? esc(e.task_title) : 'Emergency'}</h2>
+    <p class="sos-note">${esc(e.note)}</p>
+    ${list.length > 1 ? `<div class="sos-more">+${list.length - 1} aur emergency</div>` : ''}
+    <input type="text" id="sosreply" placeholder="Jawab (optional): jaise 'call kar raha hoon'" maxlength="300">
+    <div class="sos-actions">${e.task_id ? '<button class="btn" data-task>Task kholo</button>' : ''}<button class="btn sos-ok" data-ack>✓ Dekh liya</button></div></div>`;
+  document.body.appendChild(emergEl);
+  $('[data-ack]', emergEl).onclick = guard(async () => {
+    await api(`/emergency/${e.id}/ack`, { body: { reply: $('#sosreply', emergEl).value } });
+    emergEl.remove(); emergEl = null; toast('Unhe bata diya ki aapne dekh liya'); refreshBadge();
+  });
+  const tb = $('[data-task]', emergEl);
+  if (tb) tb.onclick = () => { emergEl.remove(); emergEl = null; S.tab = 'tasks'; S.taskFilter = 'all'; S.openTaskId = e.task_id; render(); }; // comes back on next check until acknowledged
+}
 
 // owner: notification timings card (rendered inside Settings)
 async function settingsNotifCard(box) {

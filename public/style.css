@@ -248,3 +248,19 @@ ul.plain li{margin-bottom:8px}
 .ping input{flex:1}
 @media (max-width:760px){ .wname{display:none} .who{gap:2px} }
 .nhead .btn{white-space:nowrap}
+
+/* ---------- emergency ---------- */
+.btn.sos{background:var(--danger);border-color:var(--danger);color:#fff}
+.btn.sos:hover{filter:brightness(.95)}
+.sos-bg{position:fixed;inset:0;z-index:200;background:rgba(127,14,6,.92);display:flex;align-items:center;justify-content:center;padding:20px;animation:sosflash 1.2s ease-in-out 3}
+@keyframes sosflash{50%{background:rgba(180,35,24,.96)}}
+.sos-card{background:#fff;border-radius:18px;max-width:440px;width:100%;padding:22px;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.4)}
+.sos-icon{font-size:44px;line-height:1}
+.sos-from{color:var(--danger);font-weight:700;font-size:13px;margin-top:8px;text-transform:uppercase;letter-spacing:.03em}
+.sos-card h2{margin:6px 0 4px;font-size:20px}
+.sos-note{font-size:17px;margin:8px 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.sos-more{font-size:13px;color:var(--muted);margin-bottom:10px}
+.sos-actions{display:flex;gap:8px;justify-content:center;margin-top:12px}
+.sos-actions .btn{flex:1;padding:12px}
+.btn.sos-ok{background:var(--ok);border-color:var(--ok);color:#fff;font-size:16px}
+@media (max-width:760px){ .pagehead>.row{flex:1 1 100%;flex-wrap:wrap} .pagehead>.row>.seg{flex:1 1 100%} }

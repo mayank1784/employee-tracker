@@ -1,5 +1,5 @@
 // Jainco Work Tracker service worker: app shell offline + push notifications. Never caches /api.
-const CACHE = 'jwt-v3';
+const CACHE = 'jwt-v4';
 const SHELL = ['/', '/app.js', '/style.css', '/manifest.json', '/icon.svg', '/icon-192.png', '/icon-512.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
@@ -17,9 +17,13 @@ self.addEventListener('fetch', (e) => {
 const META = 'jwt-meta';
 async function lastShown() { const r = await (await caches.open(META)).match('/__last'); return r ? Number(await r.text()) || 0 : 0; }
 async function setLastShown(id) { await (await caches.open(META)).put('/__last', new Response(String(id))); }
-const show = (n, silent) => self.registration.showNotification(n.title, {
-  body: n.body || '', tag: 'n-' + n.id, renotify: !silent, icon: '/icon-192.png', badge: '/icon-192.png', data: { id: n.id },
-});
+const show = (n, silent) => {
+  const sos = n.type === 'emergency';
+  return self.registration.showNotification(n.title, {
+    body: n.body || '', tag: 'n-' + n.id, renotify: !silent || sos, icon: '/icon-192.png', badge: '/icon-192.png', data: { id: n.id },
+    requireInteraction: sos, vibrate: sos ? [400, 200, 400, 200, 800] : undefined, silent: false,
+  });
+};
 
 self.addEventListener('push', (e) => e.waitUntil((async () => {
   let d = null;

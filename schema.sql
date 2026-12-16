@@ -132,3 +132,18 @@ CREATE TABLE IF NOT EXISTS job_runs (
   key         TEXT PRIMARY KEY,
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
+
+-- emergency alerts: must be acknowledged; re-sent if ignored
+CREATE TABLE IF NOT EXISTS emergencies (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  from_user     INTEGER NOT NULL REFERENCES users(id),
+  to_user       INTEGER NOT NULL REFERENCES users(id),
+  task_id       INTEGER,
+  note          TEXT NOT NULL,
+  created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  last_push_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  repushes      INTEGER NOT NULL DEFAULT 0,
+  ack_at        TEXT,
+  ack_reply     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_emerg_open ON emergencies(to_user) WHERE ack_at IS NULL;

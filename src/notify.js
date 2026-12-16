@@ -23,6 +23,8 @@ export const NOTIF_TYPES = {
   digest: { label: 'Subah ki report', to: 'both' },
   overdue: { label: 'Task late ho gaya', to: 'both' },
   no_activity: { label: 'Dopahar tak koi entry nahi', to: 'both' },
+  emergency: { label: '🚨 Emergency', to: 'both', locked: true },        // always pushed, can't be muted
+  emergency_ack: { label: 'Emergency dekh li gayi', to: 'both', locked: true },
 };
 
 export const DEFAULT_SETTINGS = {
@@ -79,7 +81,7 @@ export async function notify(env, ctx, items) {
     const off = new Map(prefs.map((p) => [p.user_id, new Set(safeJson(p.push_off, []))]));
     for (const [uid, types] of fresh) {
       const muted = off.get(uid) || new Set();
-      if ([...types].some((t) => !muted.has(t))) await pushUser(env, uid).catch((e) => console.error('push failed', e));
+      if ([...types].some((t) => NOTIF_TYPES[t]?.locked || !muted.has(t))) await pushUser(env, uid).catch((e) => console.error('push failed', e));
     }
   })();
   if (ctx) ctx.waitUntil(job); else await job;
@@ -271,6 +273,16 @@ export async function runChecks(env, deps, now = new Date()) {
     }
     if (ok) done.push('night'); // a failed Gemini call is retried on the next run
   }
+
+  // emergencies nobody acknowledged: ring again every ~10 min, up to 3 times (any day, any hour)
+  const stale = (await DB.prepare(`SELECT e.*, t.title AS task_title, u.name AS from_name FROM emergencies e
+      LEFT JOIN tasks t ON t.id = e.task_id JOIN users u ON u.id = e.from_user
+      WHERE e.ack_at IS NULL AND e.repushes < 3 AND e.last_push_at < ?`).bind(new Date(now.getTime() - 10 * 60000).toISOString()).all()).results;
+  for (const e of stale) {
+    out.push({ userId: e.to_user, type: 'emergency', taskId: e.task_id, link: 'tasks', dedupe: `emerg:${e.id}:r${e.repushes + 1}`,
+      title: `🚨 Abhi bhi pending: ${e.task_title || 'Emergency'}`, body: `${e.from_name}: ${e.note}` });
+  }
+  if (stale.length) await DB.batch(stale.map((e) => DB.prepare('UPDATE emergencies SET repushes = repushes + 1, last_push_at = ? WHERE id = ?').bind(now.toISOString(), e.id)));
 
   const n = await notify(env, null, out);
   if (done.length) await DB.batch(done.map((j) => DB.prepare('INSERT OR IGNORE INTO job_runs (key) VALUES (?)').bind(`${today}:${j}`)));

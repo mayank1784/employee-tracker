@@ -154,6 +154,12 @@ function taskInsert(DB, me, b, assigned) {
     start, due, assigned, me.id, me.role);
 }
 
+async function openEmergencies(DB, uid) {
+  return (await DB.prepare(`SELECT e.id, e.note, e.created_at, e.task_id, e.repushes, t.title AS task_title, u.name AS from_name
+      FROM emergencies e LEFT JOIN tasks t ON t.id = e.task_id JOIN users u ON u.id = e.from_user
+      WHERE e.to_user = ? AND e.ack_at IS NULL ORDER BY e.id DESC LIMIT 5`).bind(uid).all()).results;
+}
+
 async function tasksById(DB, ids) {
   const list = [...new Set(ids.filter(Boolean))];
   if (!list.length) return new Map();
@@ -387,6 +393,7 @@ async function route(req, env, url, ctx) {
       DB.prepare('UPDATE work_logs SET task_id = NULL WHERE task_id = ?').bind(id),
       DB.prepare('DELETE FROM task_updates WHERE task_id = ?').bind(id),
       DB.prepare('UPDATE notifications SET task_id = NULL WHERE task_id = ?').bind(id),
+      DB.prepare('UPDATE emergencies SET task_id = NULL WHERE task_id = ?').bind(id),
       DB.prepare('DELETE FROM tasks WHERE id = ?').bind(id),
     ]);
     if (isOwner && t.assigned_to && t.assigned_to !== me.id && t.status !== 'done')
@@ -613,7 +620,41 @@ Note:
     return json({ items: r, unread });
   }
   if (path === '/api/notifications/count' && method === 'GET') {
-    return json({ unread: (await DB.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(me.id).first()).n });
+    const unread = (await DB.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id = ? AND read_at IS NULL').bind(me.id).first()).n;
+    return json({ unread, emergencies: await openEmergencies(DB, me.id) });
+  }
+
+  // ----- emergency alerts -----
+  if (path === '/api/emergency' && method === 'POST') {
+    const b = await body(req);
+    const note = str(b.note, 500); if (!note) bad('Kya emergency hai, likho');
+    const t = b.taskId ? await DB.prepare('SELECT id, title, assigned_to FROM tasks WHERE id = ?').bind(Number(b.taskId)).first() : null;
+    if (b.taskId && !t) bad('Task nahi mila', 404);
+    const users = await activeUsers(DB);
+    let to = isOwner ? (t?.assigned_to && t.assigned_to !== me.id ? [t.assigned_to] : users.employees.map((e) => e.id)) : users.owners.map((o) => o.id);
+    to = to.filter((id) => id !== me.id);
+    if (!to.length) bad('Bhejne ke liye koi nahi mila');
+    const res = await DB.batch(to.map((uid) => DB.prepare('INSERT INTO emergencies (from_user, to_user, task_id, note) VALUES (?,?,?,?)').bind(me.id, uid, t?.id || null, note)));
+    await notify(env, ctx, to.map((uid, i) => ({ userId: uid, type: 'emergency', taskId: t?.id, link: t ? 'tasks' : null,
+      dedupe: `emerg:${res[i].meta.last_row_id}:r0`, title: `🚨 EMERGENCY${t ? ': ' + t.title : ''}`, body: `${me.name}: ${note}` })));
+    return json({ ok: true, sent: to.length });
+  }
+  m = path.match(/^\/api\/emergency\/(\d+)\/ack$/);
+  if (m && method === 'POST') {
+    const id = Number(m[1]);
+    const e = await DB.prepare(`SELECT e.*, t.title AS task_title FROM emergencies e LEFT JOIN tasks t ON t.id = e.task_id WHERE e.id = ? AND e.to_user = ?`).bind(id, me.id).first();
+    if (!e) bad('Emergency nahi mili', 404);
+    if (e.ack_at) return json({ ok: true });
+    const b = await body(req);
+    const reply = str(b.reply, 300);
+    await DB.batch([
+      DB.prepare('UPDATE emergencies SET ack_at = ?, ack_reply = ? WHERE id = ?').bind(nowISO(), reply, id),
+      DB.prepare("UPDATE notifications SET read_at = ? WHERE user_id = ? AND type = 'emergency' AND read_at IS NULL AND dedupe_key LIKE ?").bind(nowISO(), me.id, `emerg:${id}:%`),
+    ]);
+    const mins = Math.max(0, Math.round((Date.now() - Date.parse(e.created_at)) / 60000));
+    await notify(env, ctx, [{ userId: e.from_user, type: 'emergency_ack', taskId: e.task_id, link: e.task_id ? 'tasks' : null,
+      title: `✓ ${me.name} ne emergency dekh li${e.task_title ? ': ' + e.task_title : ''}`, body: `${reply ? reply + ' · ' : ''}${mins} min mein jawab` }]);
+    return json({ ok: true });
   }
   // used by the service worker when a push arrives
   if (path === '/api/notifications/feed' && method === 'GET') {
@@ -665,7 +706,7 @@ Note:
   }
   if (path === '/api/prefs' && method === 'GET') {
     const p = await DB.prepare('SELECT push_off FROM user_prefs WHERE user_id = ?').bind(me.id).first();
-    const types = Object.entries(NOTIF_TYPES).filter(([, v]) => v.to === 'both' || v.to === me.role).map(([k, v]) => ({ key: k, label: v.label }));
+    const types = Object.entries(NOTIF_TYPES).filter(([, v]) => !v.locked && (v.to === 'both' || v.to === me.role)).map(([k, v]) => ({ key: k, label: v.label }));
     const subs = (await DB.prepare('SELECT COUNT(*) n FROM push_subs WHERE user_id = ?').bind(me.id).first()).n;
     return json({ pushOff: p ? JSON.parse(p.push_off) : [], types, pushReady: !!env.VAPID_JWK, devices: subs });
   }
